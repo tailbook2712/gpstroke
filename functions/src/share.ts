@@ -42,6 +42,19 @@ export interface PublicStroke {
   distance: number;
 }
 
+/**
+ * 再生順ごとの、strokes のインデックスの並び
+ * （アプリの lib/utils/slideshow_order.dart と同じ決め方）
+ */
+export interface PlayOrders {
+  /** 記録順: 記録日時の古い順。日時が分からないストロークは末尾 */
+  recorded: number[];
+  /** 距離の長い順 */
+  distance: number[];
+  /** 配置順: 配置日時の古い順。配置日時の無い（古い作品の）ストロークは先頭 */
+  placement: number[];
+}
+
 /** 共有ページに渡す共有データ */
 export interface PublicShareData {
   artworkName: string;
@@ -53,6 +66,8 @@ export interface PublicShareData {
   /** 歩いた場所（地図）を公開するか（設定ができる前の共有データは公開） */
   showLocation: boolean;
   strokes: PublicStroke[];
+  /** 再生順ごとのストロークの並び（共有ページの再生順の設定で使う） */
+  playOrders: PlayOrders;
 }
 
 const toNumber = (value: unknown, fallback = 0): number =>
@@ -76,7 +91,21 @@ export function toPublicShareData(doc: Record<string, unknown>): PublicShareData
   if (canvasWidth <= 0 || canvasHeight <= 0) return null;
 
   const showLocation = doc.showLocation !== false;
-  const strokes = Array.isArray(doc.strokes) ? doc.strokes.filter(isRecord) : [];
+  const records = Array.isArray(doc.strokes) ? doc.strokes.filter(isRecord) : [];
+  const strokes: PublicStroke[] = records.map((stroke, index) => ({
+    ...(showLocation
+      ? { polyline: toText(stroke.polyline) }
+      : { shape: toText(stroke.shape) }),
+    x: toNumber(stroke.x),
+    y: toNumber(stroke.y),
+    scale: toNumber(stroke.scale, 1),
+    rotation: toNumber(stroke.rotation),
+    layer: toNumber(stroke.layer, index),
+    placedAt: toText(stroke.placedAt) || null,
+    date: toText(stroke.date),
+    steps: toNumber(stroke.steps),
+    distance: toNumber(stroke.distance),
+  }));
   return {
     artworkName: toText(doc.artworkName).trim() || '無題の作品',
     createdAt: toText(doc.createdAt),
@@ -85,20 +114,44 @@ export function toPublicShareData(doc: Record<string, unknown>): PublicShareData
     totalSteps: toNumber(doc.totalSteps),
     totalDistance: toNumber(doc.totalDistance),
     showLocation,
-    strokes: strokes.map((stroke, index) => ({
-      ...(showLocation
-        ? { polyline: toText(stroke.polyline) }
-        : { shape: toText(stroke.shape) }),
-      x: toNumber(stroke.x),
-      y: toNumber(stroke.y),
-      scale: toNumber(stroke.scale, 1),
-      rotation: toNumber(stroke.rotation),
-      layer: toNumber(stroke.layer, index),
-      placedAt: toText(stroke.placedAt) || null,
-      date: toText(stroke.date),
-      steps: toNumber(stroke.steps),
-      distance: toNumber(stroke.distance),
-    })),
+    strokes,
+    playOrders: computePlayOrders(strokes),
+  };
+}
+
+/** ISO 8601 の日時をミリ秒にする（空や読めない値は null） */
+const toTime = (iso: string | null): number | null => {
+  if (!iso) return null;
+  const time = Date.parse(iso);
+  return Number.isNaN(time) ? null : time;
+};
+
+/**
+ * 日時を比べる。どちらかが null のときは、[nullFirst] なら null を先、そうでなければ後にする
+ */
+const compareTimes = (a: number | null, b: number | null, nullFirst: boolean): number => {
+  if (a === null && b === null) return 0;
+  if (a === null) return nullFirst ? -1 : 1;
+  if (b === null) return nullFirst ? 1 : -1;
+  return a - b;
+};
+
+/**
+ * 再生順ごとに、strokes のインデックスを並べる
+ *
+ * 値が同じストロークは、アプリと同じく作品の重なり順（layer。アプリでは作品ファイル内の
+ * 並び）を保つ
+ */
+export function computePlayOrders(strokes: PublicStroke[]): PlayOrders {
+  const sortBy = (compare: (a: PublicStroke, b: PublicStroke) => number): number[] =>
+    strokes
+      .map((_, index) => index)
+      .sort((a, b) =>
+        compare(strokes[a], strokes[b]) || strokes[a].layer - strokes[b].layer || a - b);
+  return {
+    recorded: sortBy((a, b) => compareTimes(toTime(a.date), toTime(b.date), false)),
+    distance: sortBy((a, b) => b.distance - a.distance),
+    placement: sortBy((a, b) => compareTimes(toTime(a.placedAt), toTime(b.placedAt), true)),
   };
 }
 

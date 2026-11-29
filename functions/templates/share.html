@@ -175,6 +175,65 @@
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
+  /* 再生順・再生方法の設定シート（アプリの設定シートと同じ見た目） */
+  #settings-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+    z-index: 20;
+  }
+  #settings {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    max-width: 520px;
+    margin: 0 auto;
+    padding: 10px 16px calc(16px + env(safe-area-inset-bottom));
+    background: var(--bg);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.45);
+    transform: translateY(100%);
+    visibility: hidden;
+    transition: transform 0.22s ease, visibility 0s linear 0.22s;
+    z-index: 21;
+  }
+  body.settings-open #settings-backdrop { opacity: 1; pointer-events: auto; }
+  body.settings-open #settings {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.22s ease;
+  }
+  #settings .handle {
+    width: 36px; height: 4px;
+    margin: 0 auto 14px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.22);
+  }
+  #settings .group + .group { margin-top: 18px; }
+  #settings .group-title { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  #settings .options { display: flex; flex-wrap: wrap; gap: 8px; }
+  #settings .options button {
+    appearance: none;
+    border: 0;
+    min-height: 40px;
+    padding: 0 14px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #settings .options button[aria-pressed="true"] { background: #fff; color: var(--bg); }
+  /* 狭い画面でも再生バーのボタンを一列に収める */
+  @media (max-width: 360px) {
+    .buttons { gap: 4px; }
+    .buttons .counter { min-width: 44px; }
+    .buttons button.wide { padding: 0 10px; }
+  }
   footer {
     flex: none;
     text-align: center;
@@ -246,9 +305,32 @@
       </button>
       <span class="counter" id="counter">- / -</span>
       <button id="btn-speed" class="wide" title="再生速度">1倍速</button>
+      <button id="btn-settings" title="再生順・再生方法" aria-label="再生順・再生方法" aria-haspopup="dialog" aria-controls="settings">
+        <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+      </button>
     </div>
   </div>
   <footer>GPStroke — 日常の歩行を集めて描く GPS アート</footer>
+</div>
+<!-- 再生順・再生方法の設定シート（開いている間は再生を止め、閉じたときに反映する） -->
+<div id="settings-backdrop"></div>
+<div id="settings" role="dialog" aria-modal="true" aria-label="再生順・再生方法">
+  <div class="handle"></div>
+  <div class="group">
+    <div class="group-title">再生順</div>
+    <div class="options">
+      <button type="button" data-order="recorded" aria-pressed="true">記録順</button>
+      <button type="button" data-order="distance" aria-pressed="false">距離の長い順</button>
+      <button type="button" data-order="placement" aria-pressed="false">配置順</button>
+    </div>
+  </div>
+  <div class="group">
+    <div class="group-title">再生方法</div>
+    <div class="options">
+      <button type="button" data-style="highlight" aria-pressed="true">ハイライト</button>
+      <button type="button" data-style="reveal" aria-pressed="false">一つずつ出現</button>
+    </div>
+  </div>
 </div>
 <div id="status"><div><div class="spinner"></div><div id="status-text">作品を読み込んでいます…</div></div></div>
 
@@ -273,6 +355,7 @@ const CONFIG = {
 /* スライドショーのタイミング（ミリ秒、1 倍速時） */
 const TIMING = {
   intro: 1200,        // 作品全体を表示
+  revealIntro: 600,   // 「一つずつ出現」で、何も描かれていないキャンバスを見せる（アプリと同じ）
   highlight: 900,     // ストロークを赤くハイライト
   mapFadeIn: 600,     // 地図のフェードイン（整列済みの状態で表示）
   align: 900,         // 整列の余韻（アプリと同じ微細なスケール効果）
@@ -443,6 +526,13 @@ const viewer = {
   // 再生
   playing: false, speed: 1, speedOptions: [1, 2, 3],
   currentIndex: -1, run: 0,
+  started: false,       // 再生を始めたか（自動再生の前に、再生ボタンなどで始めた場合も含む）
+  // 再生順と再生方法（見る人はみな 記録順・ハイライト から始める）
+  order: 'recorded', style: 'highlight',
+  playOrder: [],        // 再生順に並べた strokes のインデックス（currentIndex はこの中の位置）
+  playPosition: [],     // strokes のインデックス → 再生順での位置
+  drawOrder: [],        // 描く順（作品の重なり順。奥から手前）
+  appear: 1,            // 「一つずつ出現」で現れる途中のストロークの濃さ（0〜1）
 };
 
 function setStatus(text, spinner) {
@@ -469,10 +559,15 @@ function loadArtwork(doc) {
       points: withLocation ? points : [],
       x: Number(s.x), y: Number(s.y),
       scale: Number(s.scale) || 1, rotation: Number(s.rotation) || 0,
+      layer: Number.isFinite(Number(s.layer)) ? Number(s.layer) : i,
       date: s.date, steps: Number(s.steps) || 0, distance: Number(s.distance) || 0,
       drawing,
     };
   }).filter(s => s.drawing);
+  // 作品の重なり順（奥から手前）に描く
+  viewer.drawOrder = viewer.strokes.map((_, i) => i)
+    .sort((a, b) => viewer.strokes[a].layer - viewer.strokes[b].layer || a - b);
+  applySettings(viewer.order, viewer.style);
 
   $('artwork-name').textContent = doc.artworkName || 'GPStroke';
   document.title = `${doc.artworkName || '作品'} | GPStroke`;
@@ -482,8 +577,31 @@ function loadArtwork(doc) {
 
   const progress = $('progress');
   progress.innerHTML = '';
-  viewer.strokes.forEach(() => progress.appendChild(document.createElement('span')));
+  viewer.playOrder.forEach(() => progress.appendChild(document.createElement('span')));
   updateCounter();
+}
+
+/* ---- 再生順・再生方法 ---- */
+/** 再生順での位置 → ストローク */
+const strokeAt = pos => viewer.strokes[viewer.playOrder[pos]];
+
+/**
+ * 再生順（Functions が共有データから求めた並び。アプリと同じ決め方）を、
+ * viewer.strokes のインデックスの並びにする（描けないストロークは除く）
+ */
+function playOrderOf(order) {
+  const positions = new Map(viewer.strokes.map((s, i) => [s.index, i]));
+  const indices = viewer.artwork.playOrders && viewer.artwork.playOrders[order];
+  if (!Array.isArray(indices)) return viewer.strokes.map((_, i) => i);
+  return indices.map(i => positions.get(i)).filter(i => i !== undefined);
+}
+
+function applySettings(order, style) {
+  viewer.order = order;
+  viewer.style = style;
+  viewer.playOrder = playOrderOf(order);
+  viewer.playPosition = [];
+  viewer.playOrder.forEach((strokeIndex, pos) => { viewer.playPosition[strokeIndex] = pos; });
 }
 
 /* ---- ステージのサイズ調整（キャンバス比率を保ってフィット） ---- */
@@ -522,12 +640,18 @@ function draw() {
   if (!ctx) return;
   ctx.clearRect(0, 0, viewer.stageW, viewer.stageH);
   const k = viewer.k;
-  const drawStroke = (s, highlighted) => {
+  const drawStroke = (s, highlighted, appear) => {
     // ハイライト中も大きさは変えない（赤色と線の太さだけで示す）。
     // 大きさを変えると、元の大きさで整列した地図上のルートとずれてしまう
     const scale = s.scale;
     ctx.save();
     ctx.translate(s.x * k, s.y * k);
+    if (appear < 1) {
+      // 「一つずつ出現」で現れる途中: 少し縮んだ状態から浮かび上がる（アプリと同じ）
+      ctx.globalAlpha = appear;
+      const grow = 0.92 + 0.08 * appear;
+      ctx.scale(grow, grow);
+    }
     ctx.rotate(s.rotation);
     ctx.scale(scale * k, scale * k);
     ctx.translate(-TRAJECTORY_SIZE / 2, -TRAJECTORY_SIZE / 2);
@@ -541,9 +665,19 @@ function draw() {
     ctx.stroke();
     ctx.restore();
   };
-  viewer.strokes.forEach(s => { if (s.index !== viewer.highlightIndex) drawStroke(s, false); });
-  const h = viewer.strokes.find(s => s.index === viewer.highlightIndex);
-  if (h) drawStroke(h, true);
+  // 「一つずつ出現」では、まだ順番が来ていないストロークを描かない
+  const reveal = viewer.style === 'reveal';
+  const visible = i => !reveal || viewer.playPosition[i] <= viewer.currentIndex;
+  const appearing = reveal ? viewer.playOrder[viewer.currentIndex] : undefined;
+  const appearOf = i => (i === appearing ? viewer.appear : 1);
+  // 作品の重なり順（奥から手前）に描き、ハイライト中のストロークは一番上に描く
+  let highlighted = -1;
+  for (const i of viewer.drawOrder) {
+    if (!visible(i)) continue;
+    if (viewer.strokes[i].index === viewer.highlightIndex) { highlighted = i; continue; }
+    drawStroke(viewer.strokes[i], false, appearOf(i));
+  }
+  if (highlighted >= 0) drawStroke(viewer.strokes[highlighted], true, appearOf(highlighted));
 }
 
 /* ---- Google Maps ---- */
@@ -649,11 +783,13 @@ function showMapPolyline(stroke) {
 const sleep = (ms) => new Promise(r => setTimeout(r, ms / viewer.speed));
 
 // requestAnimationFrame はバックグラウンドタブ等で停止するため、タイマー駆動にしている
-function animate(duration, onFrame) {
+// alive が false を返したら（一時停止や別のストロークへの移動で）途中でやめる
+function animate(duration, onFrame, alive = () => true) {
   return new Promise(resolve => {
     const start = performance.now();
     const total = duration / viewer.speed;
     const tick = () => {
+      if (!alive()) { resolve(); return; }
       const t = Math.min(1, (performance.now() - start) / total);
       onFrame(t);
       if (t < 1) setTimeout(tick, 16); else resolve();
@@ -679,7 +815,7 @@ function setInfoCard(stroke, visible) {
 }
 
 function updateCounter() {
-  const n = viewer.strokes.length;
+  const n = viewer.playOrder.length;
   const i = viewer.currentIndex;
   // 最後まで再生した後（i = n）は「n / n」と表示する
   $('counter').textContent = `${i < 0 ? '-' : Math.min(i + 1, n)} / ${n}`;
@@ -704,14 +840,23 @@ function resetVisual() {
 /** 1 ストローク分のシーケンス。run が変わったら途中で中断する */
 async function playStroke(i, run) {
   const alive = () => run === viewer.run;
-  const stroke = viewer.strokes[i];
+  const stroke = strokeAt(i);
   viewer.currentIndex = i;
   updateCounter();
 
-  // 2. ハイライト（対象を赤に）
+  // 2. ハイライト（対象を赤に）。「一つずつ出現」では、少し縮んだ状態から浮かび上がる
+  //    （アプリと同じく、ハイライトの時間の前半で現れきる）
   viewer.highlightIndex = stroke.index;
-  draw();
-  await sleep(TIMING.highlight);
+  if (viewer.style === 'reveal') {
+    viewer.appear = 0;
+    await animate(TIMING.highlight, t => {
+      viewer.appear = easeOutCubic(Math.min(1, t / 0.6));
+      draw();
+    }, alive);
+  } else {
+    draw();
+    await sleep(TIMING.highlight);
+  }
   if (!alive()) return;
 
   // 3. 地図と記録情報を表示
@@ -732,7 +877,7 @@ async function playStroke(i, run) {
     await animate(TIMING.align, t => {
       viewer.mapEffectScale = 0.98 + 0.02 * easeOutCubic(t);
       applyMapTransform();
-    });
+    }, alive);
     if (!alive()) return;
     viewer.mapEffectScale = 1;
     applyMapTransform();
@@ -758,36 +903,90 @@ async function playStroke(i, run) {
 async function playFrom(startIndex) {
   const run = ++viewer.run;
   const alive = () => run === viewer.run;
+  viewer.started = true;
   viewer.playing = true;
   updatePlayButton();
-  resetVisual();
 
   if (startIndex <= 0) {
-    // 1. 作品全体を表示した状態から開始
-    viewer.currentIndex = -1; updateCounter();
-    await sleep(TIMING.intro);
+    // 1. 作品全体を表示した状態から開始（「一つずつ出現」は何も描かれていないキャンバスから）
+    viewer.currentIndex = -1;
+    resetVisual();
+    updateCounter();
+    await sleep(viewer.style === 'reveal' ? TIMING.revealIntro : TIMING.intro);
     if (!alive()) return;
     startIndex = 0;
+  } else {
+    // 「一つずつ出現」で、再生し直すストロークが現れる前の姿で一瞬描かれないようにする
+    viewer.appear = 0;
+    viewer.currentIndex = startIndex;
+    resetVisual();
   }
-  for (let i = startIndex; i < viewer.strokes.length; i++) {
+  for (let i = startIndex; i < viewer.playOrder.length; i++) {
     await playStroke(i, run);
     if (!alive()) return;
   }
   // 5. すべて再生し終えたら、作品全体を表示したまま止める（ループしない）。
-  //    位置を末尾の次にして、進行バーをすべて再生済みにする
-  viewer.currentIndex = viewer.strokes.length;
+  //    位置を末尾の次にして、進行バーをすべて再生済みにする（「一つずつ出現」でも全体が出る）
+  viewer.currentIndex = viewer.playOrder.length;
   viewer.playing = false;
   updateCounter();
   updatePlayButton();
+  draw();
+}
+
+/** 止めたところから（最後まで再生した後は先頭から）再生する */
+function resume() {
+  if (viewer.currentIndex >= viewer.playOrder.length) playFrom(0);
+  else playFrom(Math.max(0, viewer.currentIndex));
 }
 
 function pause() {
   viewer.run++;
   viewer.playing = false;
   updatePlayButton();
-  // 停止時は現在のストロークをハイライトしたまま止める
+  // 停止時は現在のストロークをハイライトしたまま止める（「一つずつ出現」で現れる途中なら、
+  // 現れきった姿にする）
+  viewer.appear = 1;
+  draw();
   const layer = $('map-layer');
   layer.style.transition = 'none';
+}
+
+/* ---- 再生順・再生方法の設定シート ----
+ * アプリの設定シートと同じく、開いている間は再生を止め、選んだ内容はシートを閉じたときに
+ * 反映する（選ぶたびに最初から再生し直さないため） */
+const settingsSheet = { open: false, wasPlaying: false, order: 'recorded', style: 'highlight' };
+
+function updateSettingsOptions() {
+  document.querySelectorAll('#settings [data-order]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.order === settingsSheet.order)));
+  document.querySelectorAll('#settings [data-style]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.style === settingsSheet.style)));
+}
+
+function openSettings() {
+  if (settingsSheet.open || !viewer.playOrder.length) return;
+  settingsSheet.open = true;
+  settingsSheet.wasPlaying = viewer.playing;
+  if (viewer.playing) pause();
+  settingsSheet.order = viewer.order;
+  settingsSheet.style = viewer.style;
+  updateSettingsOptions();
+  document.body.classList.add('settings-open');
+}
+
+function closeSettings() {
+  if (!settingsSheet.open) return;
+  settingsSheet.open = false;
+  document.body.classList.remove('settings-open');
+  if (settingsSheet.order !== viewer.order || settingsSheet.style !== viewer.style) {
+    // 設定が変わったら、新しい設定で最初から再生する
+    applySettings(settingsSheet.order, settingsSheet.style);
+    playFrom(0);
+  } else if (settingsSheet.wasPlaying) {
+    // 変わっていなければ、止めたところから続ける
+    resume();
+  }
 }
 
 function updatePlayButton() {
@@ -797,16 +996,13 @@ function updatePlayButton() {
 
 function bindControls() {
   $('btn-play').addEventListener('click', () => {
-    if (viewer.playing) pause();
-    // 最後まで再生した後は先頭から
-    else if (viewer.currentIndex >= viewer.strokes.length) playFrom(0);
-    else playFrom(Math.max(0, viewer.currentIndex));
+    if (viewer.playing) pause(); else resume();
   });
   $('btn-prev').addEventListener('click', () => {
     playFrom(Math.max(0, viewer.currentIndex - 1));
   });
   $('btn-next').addEventListener('click', () => {
-    if (viewer.currentIndex + 1 >= viewer.strokes.length) playFrom(0);
+    if (viewer.currentIndex + 1 >= viewer.playOrder.length) playFrom(0);
     else playFrom(viewer.currentIndex + 1);
   });
   $('btn-speed').addEventListener('click', () => {
@@ -814,13 +1010,24 @@ function bindControls() {
     viewer.speed = viewer.speedOptions[(idx + 1) % viewer.speedOptions.length];
     $('btn-speed').textContent = `${viewer.speed}倍速`;
   });
+  $('btn-settings').addEventListener('click', openSettings);
+  $('settings-backdrop').addEventListener('click', closeSettings);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSettings(); });
+  document.querySelectorAll('#settings [data-order]').forEach(b => b.addEventListener('click', () => {
+    settingsSheet.order = b.dataset.order;
+    updateSettingsOptions();
+  }));
+  document.querySelectorAll('#settings [data-style]').forEach(b => b.addEventListener('click', () => {
+    settingsSheet.style = b.dataset.style;
+    updateSettingsOptions();
+  }));
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       if (!viewer.artwork) return;
       layout();
-      const s = viewer.strokes[viewer.currentIndex];
+      const s = strokeAt(viewer.currentIndex);
       if (s && viewer.map && $('map-layer').style.opacity !== '0') setCamera(alignedCamera(s));
     }, 120);
   });
@@ -844,11 +1051,15 @@ async function main() {
   hideStatus();
   layout();
   // 地図 API の準備を少し待ってから再生開始（未設定・失敗時は地図なしで再生）
-  const started = performance.now();
-  while (!viewer.map && !viewer.mapsFailed && performance.now() - started < 4000) {
+  const waitStart = performance.now();
+  while (!viewer.map && !viewer.mapsFailed && performance.now() - waitStart < 4000) {
     await new Promise(r => setTimeout(r, 100));
   }
-  playFrom(0);
+  // 待っている間に再生ボタンなどで始めていたら、そのまま続ける。
+  // 設定シートを開いていたら、閉じたときに始める
+  if (viewer.started) return;
+  if (settingsSheet.open) settingsSheet.wasPlaying = true;
+  else playFrom(0);
 }
 main();
 </script>
