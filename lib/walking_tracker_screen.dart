@@ -19,7 +19,8 @@ import 'trajectory.dart';
 import 'trajectory_store.dart';
 import 'package:pedometer/pedometer.dart';
 
-import 'utils/android_permissions.dart';
+import 'utils/runtime_permissions.dart';
+import 'utils/step_estimation.dart';
 import 'utils/trajectory_filter.dart';
 import 'utils/utils.dart';
 
@@ -71,6 +72,9 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   double _totalDistance = 0.0; // km単位
   int _stepCount = 0;
   int? _initialStepCount; // 記録開始時の初期歩数（最初の歩数イベントで設定）
+  // 歩数を距離と身長から推定しているか（歩数計を使えない・許可されていないとき）
+  bool _stepsEstimated = false;
+  double _userHeightCm = defaultUserHeightCm; // 歩数の推定に使う身長
   int _lastNotificationStepCount = 0; // 最後にロック画面通知を更新した時の歩数
   double _lastNotificationDistance = 0.0; // 最後にロック画面通知を更新した時の距離(km)
 
@@ -337,22 +341,19 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
       return;
     }
 
-    // Android: 歩数計（身体活動）と通知の権限は Manifest に書くだけでは有効にならず、
-    // 実行時に許可を求める必要がある。拒否されても位置情報の記録は続ける。
-    final runtimePermissions = await AndroidRuntimePermissions.request([
-      AndroidRuntimePermissions.activityRecognition,
-      AndroidRuntimePermissions.notification,
+    // 歩数を数える許可（Android: 身体活動、iOS: モーションとフィットネス）と、Android の通知の
+    // 許可を求める（Android ではどちらも Manifest に書くだけでは有効にならない）。
+    // 歩数を数えられないときは知らせたうえで、歩数を距離と身長から推定して記録する
+    final runtimePermissions = await RuntimePermissions.request([
+      RuntimePermissions.activityRecognition,
+      RuntimePermissions.notification,
     ]);
     final canCountSteps =
-        runtimePermissions[AndroidRuntimePermissions.activityRecognition] ??
-            false;
-    if (!canCountSteps && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('「身体活動」の権限が許可されていないため、歩数は記録されません。設定アプリから許可できます'),
-        ),
-      );
+        runtimePermissions[RuntimePermissions.activityRecognition] ?? false;
+    if (!canCountSteps && !await _confirmRecordingWithoutStepCounter()) {
+      return;
     }
+    _userHeightCm = await loadUserHeightCm();
 
     // 前回の未保存バッファをクリアしてから開始
     await _clearPositionsBuffer();
@@ -364,6 +365,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
       _totalDistance = 0.0;
       _stepCount = 0;
       _initialStepCount = null;
+      _stepsEstimated = !canCountSteps;
       _lastNotificationStepCount = 0;
       _lastNotificationDistance = 0.0;
       _segments = [];
@@ -392,7 +394,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     if (!canCountSteps) return;
     _stepStream = Pedometer.stepCountStream.listen(
       (StepCount event) {
-        if (!mounted || !_isRecording) return;
+        if (!mounted || !_isRecording || _stepsEstimated) return;
         setState(() {
           // Android の歩数は端末起動時からの累計（再起動直後は 0 もあり得る）なので
           // 0 を「未設定」の目印にせず、null で判定する
@@ -407,11 +409,58 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
         }
       },
       onError: (Object error) {
-        // 歩数センサーを持たない端末など
+        // 歩数センサーを持たない端末など。まだ 1 歩も数えていなければ、
+        // この記録の歩数は距離と身長から推定する
         debugPrint('[pedometer] ERROR: $error');
+        if (!mounted || !_isRecording || _initialStepCount != null) return;
+        _stepStream?.cancel();
+        _stepStream = null;
+        setState(() {
+          _stepsEstimated = true;
+          _stepCount = estimateSteps(_totalDistance * 1000, _userHeightCm);
+        });
       },
     );
   }
+
+  /// 歩数を数えられないとき、知らせてから記録するかを選んでもらう。
+  /// 「このまま記録」なら true（歩数は距離と身長から推定する）。「設定を開く」なら
+  /// 設定アプリを開き、記録は始めない（許可してから記録し直してもらう）
+  Future<bool> _confirmRecordingWithoutStepCounter() async {
+    if (!mounted) return false;
+    final permissionName =
+        Platform.isIOS ? '「モーションとフィットネス」' : '「身体活動」';
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('歩数を数えられません'),
+        content: Text(
+          '歩数を数えるための$permissionNameが許可されていません。'
+          '設定アプリで許可すると、歩数計で数えた歩数を記録できます。\n'
+          'このまま記録すると、歩数は距離と身長から推定します'
+          '（身長はインポート画面で変えられます）。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'settings'),
+            child: const Text('設定を開く'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'record'),
+            child: const Text('このまま記録'),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'settings') {
+      await Geolocator.openAppSettings();
+      return false;
+    }
+    return choice == 'record';
+  }
+
+  /// 画面と通知に出す歩数の名前（推定しているときは推定と分かるようにする）
+  String get _stepsLabel => _stepsEstimated ? '推定歩数' : '歩数';
 
   /// 位置情報・歩数・バックグラウンド実行をすべて停止する
   Future<void> _stopLocationAndSensors() async {
@@ -433,7 +482,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
       // 先に GPS・歩数計・常駐通知を止める（保存処理の間も測位し続けないように）
       await _stopLocationAndSensors();
 
-      final steps = _stepCount;
+      // 歩数計で数えた歩数（推定しているときは保存のときに区間ごとに推定する）
+      final int? measuredSteps = _stepsEstimated ? null : _stepCount;
       var segments = _segments;
 
       if (mounted) {
@@ -451,7 +501,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
         debugPrint('SharedPreferencesから${segments.length}区間の位置情報を復元しました');
       }
 
-      await _saveSegments(segments, steps);
+      await _saveSegments(segments, measuredSteps: measuredSteps);
 
       if (mounted) {
         setState(() => _segments = []);
@@ -463,29 +513,32 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   }
 
   /// 区間ごとに軌跡を保存する。2 点未満の区間は軌跡にならないため保存しない。
-  /// 歩数は区間ごとに分からないため、距離の比で按分する。
-  Future<void> _saveSegments(List<List<Position>> segments, int steps) async {
+  ///
+  /// 歩数計で数えた歩数（[measuredSteps]）は区間ごとに分からないため、距離の比で按分する。
+  /// [measuredSteps] が null のとき（歩数計を使えなかった・歩数が残っていない）は、
+  /// 区間ごとに距離と身長から推定し、推定の印を付けて保存する
+  Future<void> _saveSegments(List<List<Position>> segments,
+      {int? measuredSteps}) async {
     final valid = segments.where((s) => s.length >= 2).toList();
     if (valid.isEmpty) return;
 
     final distances = valid.map(_segmentDistanceKm).toList();
-    final totalKm = distances.fold<double>(0, (a, b) => a + b);
+    final steps = stepsPerSegment(
+      distances,
+      measuredSteps: measuredSteps,
+      heightCm: await loadUserHeightCm(),
+    );
 
-    var assignedSteps = 0;
     for (var i = 0; i < valid.length; i++) {
       final segment = valid[i];
-      final segmentSteps = i == valid.length - 1
-          ? steps - assignedSteps
-          : (totalKm > 0 ? (steps * distances[i] / totalKm).round() : 0);
-      assignedSteps += segmentSteps;
-
       // 軌跡の ID は座標から作る（同じ区間を保存し直しても同じ ID になり、重複しない）
       await TrajectoryStore.add(Trajectory(
         id: generateGroupId(segment),
         source: TrajectorySource.gps,
         points: segment,
         distanceKm: distances[i],
-        steps: segmentSteps,
+        steps: steps[i],
+        stepsEstimated: measuredSteps == null,
       ));
     }
   }
@@ -511,7 +564,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
         notificationTitle: '🚶 GPStroke 記録中',
         notificationText: _isSpeedSuspended
             ? '高速移動中のため記録を一時停止しています'
-            : '歩数: $_stepCount 歩  |  距離: ${_totalDistance.toStringAsFixed(2)} km',
+            : '$_stepsLabel: $_stepCount 歩  |  距離: ${_totalDistance.toStringAsFixed(2)} km',
         notificationImportance: AndroidNotificationImportance.normal,
       ),
     );
@@ -556,6 +609,9 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
         }
         // 移動距離をkm単位で累積
         _totalDistance += point.distanceMeters / 1000.0;
+      }
+      if (_stepsEstimated) {
+        _stepCount = estimateSteps(_totalDistance * 1000, _userHeightCm);
       }
     });
 
@@ -689,8 +745,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
 
     if (shouldRecover == true) {
       final segments = await _loadSegmentsFromBuffer();
-      // バックグラウンド終了時は歩数不明
-      await _saveSegments(segments, 0);
+      // バックグラウンドで終了したときは歩数が残っていないため、距離と身長から推定する
+      await _saveSegments(segments);
       debugPrint('未保存の記録を復元・保存しました: ${segments.length}区間');
     }
 
@@ -854,7 +910,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
             Text('軌跡の記録', style: TextStyle(fontSize: 20)),
             SizedBox(height: 4),
             Text(
-              '歩数: $_stepCount 歩  距離: ${_totalDistance.toStringAsFixed(2)}km',
+              '$_stepsLabel: $_stepCount 歩  距離: ${_totalDistance.toStringAsFixed(2)}km',
               style: TextStyle(fontSize: 14),
             ),
           ],
