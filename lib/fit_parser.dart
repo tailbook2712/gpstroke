@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:geolocator/geolocator.dart';
 import 'tcx_parser.dart';
+import 'utils/step_estimation.dart';
 
 /// FIT ファイル（Garmin のバイナリ形式）から軌跡情報を抽出するクラス
 /// record メッセージの座標・時刻・高度，session メッセージのスポーツ種別と開始時刻，
@@ -154,7 +155,7 @@ class FitParser {
       final recordedSteps = steps.total;
       final isStepsEstimated = recordedSteps == null;
       final totalSteps = recordedSteps ??
-          TcxParser.estimateSteps(totalDistance, userHeightCm);
+          estimateSteps(totalDistance, userHeightCm);
 
       // TCX の Activity Id と同じく開始時刻を記録日時にする（同じアクティビティの重複防止）
       final recordDate = sessionStartTime != null
