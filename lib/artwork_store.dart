@@ -123,22 +123,33 @@ class ArtworkStore {
         '（ストローク ${artwork.strokes.length}本・画像 ${image.bytes.length} bytes）');
   }
 
-  /// 共有したときの共有 ID を作品に保存する
-  static Future<void> setShareId(String artworkId, String shareId) async {
+  /// 共有したときの共有 ID と、共有ページで歩いた場所（地図）を公開したかを作品に保存する
+  /// （保存した後の作品を返す）
+  ///
+  /// [showLocation] を省略したときは、公開の設定を書き換えない
+  static Future<Artwork?> setShareId(String artworkId, String shareId,
+      {bool? showLocation}) async {
     final userId = _userId;
     final memory = await _loadMemory(userId);
     final artwork = memory[artworkId];
-    if (artwork == null || artwork.shareId == shareId) return;
+    if (artwork == null) return null;
+    if (artwork.shareId == shareId &&
+        (showLocation == null || artwork.showLocation == showLocation)) {
+      return artwork;
+    }
 
-    final updated = artwork.copyWith(shareId: shareId, updatedAt: DateTime.now());
+    final updated = artwork.copyWith(
+        shareId: shareId, showLocation: showLocation, updatedAt: DateTime.now());
     memory[artworkId] = updated;
     await _waitForServer(
       _collection(userId).doc(artworkId).set({
         'shareId': shareId,
+        if (showLocation != null) 'showLocation': showLocation,
         'updatedAt': Timestamp.fromDate(updated.updatedAt),
       }, SetOptions(merge: true)),
       description: '共有 ID の保存 ($artworkId)',
     );
+    return updated;
   }
 
   /// 共有を停止する（停止した後の作品を返す）

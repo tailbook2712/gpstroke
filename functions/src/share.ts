@@ -22,11 +22,21 @@ export function parseSharePath(path: string): ShareRoute | null {
 
 /** 共有ページに渡すストローク */
 export interface PublicStroke {
-  polyline: string;
+  /** 歩いた場所（緯度経度の encoded polyline）。地図を公開しないときは入れない */
+  polyline?: string;
+  /**
+   * 地図を公開しないときのストロークの形（0〜1 にそろえた座標の encoded polyline。
+   * latitude が縦（北が大きい）、longitude が横）
+   */
+  shape?: string;
   x: number;
   y: number;
   scale: number;
   rotation: number;
+  /** 作品の重なり順（0 が一番奥）。古い共有データには無いので、並び順で埋める */
+  layer: number;
+  /** キャンバスに配置した日時（古い作品・共有データには無い） */
+  placedAt: string | null;
   date: string;
   steps: number;
   distance: number;
@@ -40,6 +50,8 @@ export interface PublicShareData {
   canvasHeight: number;
   totalSteps: number;
   totalDistance: number;
+  /** 歩いた場所（地図）を公開するか（設定ができる前の共有データは公開） */
+  showLocation: boolean;
   strokes: PublicStroke[];
 }
 
@@ -55,6 +67,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /**
  * 共有データ（Firestore の shared_artworks のドキュメント）から、共有ページの再生に
  * 必要な項目だけを取り出す。作成者のユーザー ID や作品 ID などはページに出さない。
+ * 地図を公開しない共有データでは、緯度経度（polyline）があっても出さない。
  * キャンバスの大きさがない（再生できない）場合は null
  */
 export function toPublicShareData(doc: Record<string, unknown>): PublicShareData | null {
@@ -62,6 +75,7 @@ export function toPublicShareData(doc: Record<string, unknown>): PublicShareData
   const canvasHeight = toNumber(doc.canvasHeight);
   if (canvasWidth <= 0 || canvasHeight <= 0) return null;
 
+  const showLocation = doc.showLocation !== false;
   const strokes = Array.isArray(doc.strokes) ? doc.strokes.filter(isRecord) : [];
   return {
     artworkName: toText(doc.artworkName).trim() || '無題の作品',
@@ -70,12 +84,17 @@ export function toPublicShareData(doc: Record<string, unknown>): PublicShareData
     canvasHeight,
     totalSteps: toNumber(doc.totalSteps),
     totalDistance: toNumber(doc.totalDistance),
-    strokes: strokes.map((stroke) => ({
-      polyline: toText(stroke.polyline),
+    showLocation,
+    strokes: strokes.map((stroke, index) => ({
+      ...(showLocation
+        ? { polyline: toText(stroke.polyline) }
+        : { shape: toText(stroke.shape) }),
       x: toNumber(stroke.x),
       y: toNumber(stroke.y),
       scale: toNumber(stroke.scale, 1),
       rotation: toNumber(stroke.rotation),
+      layer: toNumber(stroke.layer, index),
+      placedAt: toText(stroke.placedAt) || null,
       date: toText(stroke.date),
       steps: toNumber(stroke.steps),
       distance: toNumber(stroke.distance),

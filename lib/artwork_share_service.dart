@@ -33,7 +33,10 @@ class ArtworkShareService {
   static const String collectionName = 'shared_artworks';
 
   /// 共有データのスキーマバージョン（共有ページ側と合わせる）
-  static const int payloadVersion = 1;
+  ///
+  /// 2: 地図を公開しない共有（showLocation: false のとき、緯度経度の代わりに shape）と、
+  ///    各ストロークの重なり順（layer）・配置日時（placedAt）を追加
+  static const int payloadVersion = 2;
 
   final FirebaseFirestore _db;
   final AuthService _authService;
@@ -85,9 +88,13 @@ class ArtworkShareService {
   /// 1. 作品が参照している軌跡を読み、キャンバスの状態を組み立てる
   /// 2. 各ストロークの記録日時・歩数・距離を補完し、記録順に並べた共有データを作る
   /// 3. Firestore の `shared_artworks/{shareId}` に保存する
-  /// 4. 共有 ID を作品に保存する（共有中は同じリンクを使い、共有の停止や作品の削除のときに
-  ///    共有データを消すため）
-  Future<ArtworkShareResult> shareArtwork(Artwork artwork) async {
+  /// 4. 共有 ID と地図を公開したかを作品に保存する（共有中は同じリンクを使い、共有の停止や
+  ///    作品の削除のときに共有データを消すため）
+  ///
+  /// [showLocation] は共有ページで歩いた場所（地図）を公開するか。省略したときは作品に保存した
+  /// 設定（[Artwork.sharesLocation]）を使う。共有中の作品では同じリンクのページが書き換わる
+  Future<ArtworkShareResult> shareArtwork(Artwork artwork,
+      {bool? showLocation}) async {
     final uid = _authService.userId;
     if (uid == null) {
       throw StateError('作品を共有するにはログインが必要です');
@@ -102,19 +109,22 @@ class ArtworkShareService {
     }
     final data = current.toCanvasData(trajectories);
     final shareId = resolveShareId(data);
+    final show = showLocation ?? current.sharesLocation;
 
     final payload = await buildSharePayload(
       data,
       shareId: shareId,
       ownerUid: uid,
       detailsLookup: _lookupTrajectoryDetails,
+      showLocation: show,
     );
     // 診断用: 共有データのサイズ（Firestore のドキュメント上限は 1 MiB）
     final int payloadBytes = utf8.encode(jsonEncode(payload)).length;
     final int totalPoints = (payload['strokes'] as List)
         .fold<int>(0, (sum, s) => sum + ((s as Map)['pointCount'] as int));
     print('📤 共有データ: shareId=$shareId, ストローク=${payload['strokeCount']}, '
-        '座標点=$totalPoints, サイズ=${(payloadBytes / 1024).toStringAsFixed(1)} KB');
+        '座標点=$totalPoints, 地図=${show ? '公開' : '非公開'}, '
+        'サイズ=${(payloadBytes / 1024).toStringAsFixed(1)} KB');
     if (payloadBytes > 1000 * 1024) {
       throw StateError(
           '作品のデータが大きすぎて共有できません（${(payloadBytes / 1024).toStringAsFixed(0)} KB）');
@@ -162,14 +172,13 @@ class ArtworkShareService {
     }
 
     // 共有 ID を作品に保存して、再共有時に同じリンクを再利用する
-    if (current.shareId != shareId) {
-      await ArtworkStore.setShareId(current.id, shareId);
-    }
+    await ArtworkStore.setShareId(current.id, shareId, showLocation: show);
 
     return ArtworkShareResult(
       shareId: shareId,
       url: buildShareUrl(shareId),
       artworkName: payload['artworkName'] as String,
+      showLocation: show,
     );
   }
 
@@ -195,15 +204,20 @@ class ArtworkShareService {
   /// Firestore や DB に依存しない純粋な変換処理として切り出してあり、
   /// [detailsLookup] で記録日時・歩数・距離の補完手段を差し替えられる。
   ///
+  /// [showLocation] が false のときは、歩いた場所が分からないよう緯度経度を入れず、
+  /// 各ストロークの形だけ（[normalizedShape]）を入れる。共有ページは地図を出さない。
+  ///
   /// 生成されるデータ:
   /// ```
   /// {
   ///   version, shareId, ownerUid, artworkId, artworkName, createdAt,
   ///   canvasWidth, canvasHeight, strokeCount, totalSteps, totalDistance,
+  ///   showLocation,
   ///   strokes: [
-  ///     { polyline (encoded), pointCount, x, y, scale, rotation,
+  ///     { polyline（地図を公開するとき）または shape（公開しないとき）,
+  ///       pointCount, x, y, scale, rotation, layer, placedAt,
   ///       groupId, date, steps, distance }
-  ///   ]  // 記録日時の古い順
+  ///   ]  // 記録日時の古い順（layer は作品の重なり順。0 が一番奥）
   /// }
   /// ```
   static Future<Map<String, dynamic>> buildSharePayload(
@@ -212,6 +226,7 @@ class ArtworkShareService {
     required String ownerUid,
     Future<Map<String, dynamic>?> Function(String groupId)? detailsLookup,
     DateTime? now,
+    bool showLocation = true,
   }) async {
     final meta = (data['meta'] as Map<String, dynamic>?) ?? <String, dynamic>{};
 
@@ -229,7 +244,9 @@ class ArtworkShareService {
     }
 
     final strokes = <Map<String, dynamic>>[];
-    for (final item in trajectories.cast<Map<String, dynamic>>()) {
+    final items = trajectories.cast<Map<String, dynamic>>().toList();
+    for (var layer = 0; layer < items.length; layer++) {
+      final item = items[layer];
       final positions = (item['positions'] as List<dynamic>)
           .cast<Map<String, dynamic>>()
           .toList();
@@ -276,12 +293,17 @@ class ArtworkShareService {
       }
 
       strokes.add({
-        'polyline': encodePolyline(positions),
+        if (showLocation)
+          'polyline': encodePolyline(positions)
+        else
+          'shape': encodePolyline(normalizedShape(positions)),
         'pointCount': positions.length,
         'x': x,
         'y': y,
         'scale': _toDouble(item['scale']) ?? 1.0,
         'rotation': _toDouble(item['rotation']) ?? 0.0,
+        'layer': layer,
+        'placedAt': item['placedAt'] as String?,
         'groupId': groupId,
         'date': date,
         'steps': steps,
@@ -320,8 +342,36 @@ class ArtworkShareService {
       'strokeCount': strokes.length,
       'totalSteps': totalSteps,
       'totalDistance': totalDistance,
+      'showLocation': showLocation,
       'strokes': strokes,
     };
+  }
+
+  /// 緯度経度の列を、場所の分からない形だけの座標にする
+  ///
+  /// 共有ページと同じくメルカトル図法で平面にしてから、左下を 0、長い辺の長さを 1 に
+  /// そろえる（縦横の比は保つ）。結果は encodePolyline に渡せるよう、
+  /// latitude に縦（北が大きい）、longitude に横の値を入れる
+  static List<Map<String, double>> normalizedShape(
+      List<Map<String, dynamic>> positions) {
+    final points = [
+      for (final p in positions)
+        (
+          x: (_toDouble(p['longitude']) ?? 0.0) * pi / 180.0,
+          y: log(tan(pi / 4 + (_toDouble(p['latitude']) ?? 0.0) * pi / 360.0)),
+        ),
+    ];
+    if (points.isEmpty) return const [];
+    final minX = points.map((p) => p.x).reduce(min);
+    final maxX = points.map((p) => p.x).reduce(max);
+    final minY = points.map((p) => p.y).reduce(min);
+    final maxY = points.map((p) => p.y).reduce(max);
+    final extent = max(maxX - minX, maxY - minY);
+    final unit = extent > 0 ? extent : 1.0;
+    return [
+      for (final p in points)
+        {'latitude': (p.y - minY) / unit, 'longitude': (p.x - minX) / unit},
+    ];
   }
 
   static Position _toPosition(Map<String, dynamic> pos) {
@@ -360,16 +410,21 @@ class ArtworkShareResult {
   final String url;
   final String artworkName;
 
+  /// 共有ページで歩いた場所（地図）を公開しているか
+  final bool showLocation;
+
   const ArtworkShareResult({
     required this.shareId,
     required this.url,
     required this.artworkName,
+    required this.showLocation,
   });
 
   /// SNS 共有用の本文
   String get shareText => '「$artworkName」\n'
       '歩いた軌跡を集めて描いた GPS アートです。\n'
-      '各ストロークがいつ・どこで歩いたものかをアニメーションで見られます。\n'
+      '${showLocation ? '各ストロークがいつ・どこで歩いたものか' : '各ストロークをいつ歩いたか'}'
+      'をアニメーションで見られます。\n'
       '$url\n'
       '#GPStroke';
 }

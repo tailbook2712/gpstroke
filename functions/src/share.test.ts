@@ -67,12 +67,49 @@ test('ページに出すのは再生に必要な項目だけ（作成者や作�
   assert.equal(data.artworkName, '函館の鳥');
   assert.equal(data.strokes.length, 1);
   assert.deepEqual(Object.keys(data.strokes[0]).sort(), [
-    'date', 'distance', 'polyline', 'rotation', 'scale', 'steps', 'x', 'y',
+    'date', 'distance', 'layer', 'placedAt', 'polyline', 'rotation', 'scale', 'steps', 'x', 'y',
   ]);
   const json = JSON.stringify(data);
   assert.ok(!json.includes('owner-uid'));
   assert.ok(!json.includes('artwork_1795749749920'));
   assert.ok(!json.includes('garmin_1795359820741'));
+});
+
+test('設定ができる前の共有データは地図を公開し、重なり順は並び順で埋める', () => {
+  const data = toPublicShareData(sharedDoc);
+  assert.ok(data);
+  assert.equal(data.showLocation, true);
+  assert.equal(data.strokes[0].polyline, '_p~iF~ps|U');
+  assert.equal(data.strokes[0].layer, 0);
+  assert.equal(data.strokes[0].placedAt, null);
+});
+
+test('地図を公開しない共有データでは、緯度経度（polyline）を出さない', () => {
+  const data = toPublicShareData({
+    ...sharedDoc,
+    version: 2,
+    showLocation: false,
+    strokes: [
+      {
+        ...sharedDoc.strokes[0] as Record<string, unknown>,
+        // 万一 polyline が残っていても出さない
+        polyline: '_p~iF~ps|U',
+        shape: '??_ibE?',
+        layer: 3,
+        placedAt: '2026-11-21T01:00:00.000Z',
+      },
+    ],
+  });
+  assert.ok(data);
+  assert.equal(data.showLocation, false);
+  const [stroke] = data.strokes;
+  assert.equal(stroke.polyline, undefined);
+  assert.equal(stroke.shape, '??_ibE?');
+  assert.equal(stroke.layer, 3);
+  assert.equal(stroke.placedAt, '2026-11-21T01:00:00.000Z');
+  assert.equal(stroke.date, '2026-11-22T15:03:40.968Z');
+  assert.equal(stroke.steps, 2560);
+  assert.ok(!JSON.stringify(data).includes('_p~iF~ps|U'));
 });
 
 test('キャンバスの大きさがない共有データは再生できない', () => {

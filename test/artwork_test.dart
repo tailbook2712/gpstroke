@@ -57,7 +57,7 @@ void main() {
   final walkB = _trajectory('walk-b', 41.80);
   final placedAt = DateTime(2026, 11, 21, 10, 0);
 
-  Artwork artwork({String? shareId}) => Artwork(
+  Artwork artwork({String? shareId, bool? showLocation}) => Artwork(
         id: 'artwork_1795749749920',
         name: '函館の鳥',
         createdAt: DateTime(2026, 11, 26, 15, 0),
@@ -78,6 +78,7 @@ void main() {
         totalDistanceKm: 0.5,
         totalSteps: 640,
         shareId: shareId,
+        showLocation: showLocation,
       );
 
   group('Artwork の保存形式', () {
@@ -125,6 +126,27 @@ void main() {
       // 停止した作品は、もう一度共有すると新しいランダムな ID になる
       final data = stopped.toCanvasData({'walk-a': walkA, 'walk-b': walkB});
       expect(ArtworkShareService.resolveShareId(data), isNot('abc'));
+    });
+
+    test('地図の公開設定を保存して読み直せる（未設定は未設定のまま）', () {
+      Artwork restore(Artwork a) => Artwork.fromFirestore(a.id, a.toFirestore());
+
+      expect(restore(artwork(shareId: 'abc', showLocation: false)).showLocation, isFalse);
+      expect(restore(artwork(shareId: 'abc', showLocation: true)).showLocation, isTrue);
+      expect(restore(artwork(shareId: 'abc')).showLocation, isNull);
+    });
+
+    test('地図を公開するか: 未設定なら、設定を作る前から共有している作品だけ公開とみなす', () {
+      expect(artwork().sharesLocation, isFalse);
+      expect(artwork(shareId: 'abc').sharesLocation, isTrue);
+      expect(artwork(shareId: 'abc', showLocation: false).sharesLocation, isFalse);
+      expect(artwork(showLocation: true).sharesLocation, isTrue);
+
+      // 共有 ID を書き換えても、停止しても、公開設定は残る
+      final hidden = artwork(shareId: 'abc', showLocation: false);
+      expect(hidden.copyWith(shareId: 'xyz').showLocation, isFalse);
+      expect(hidden.copyWith(clearShareId: true).showLocation, isFalse);
+      expect(hidden.copyWith(showLocation: true).showLocation, isTrue);
     });
 
     test('Stroke.listFrom は読めない要素を飛ばす', () {
@@ -181,6 +203,36 @@ void main() {
       expect(payload['strokeCount'], 2);
       expect(payload['artworkName'], '函館の鳥');
       expect(payload['totalSteps'], 640);
+    });
+
+    test('地図を公開しない共有データには、緯度経度を一つも入れない', () async {
+      final data = artwork(shareId: 'saved-share-id', showLocation: false)
+          .toCanvasData({'walk-a': walkA, 'walk-b': walkB});
+
+      final payload = await ArtworkShareService.buildSharePayload(
+        data,
+        shareId: 'saved-share-id',
+        ownerUid: 'uid',
+        showLocation: false,
+      );
+      final strokes = (payload['strokes'] as List).cast<Map<String, dynamic>>();
+      expect(payload['showLocation'], isFalse);
+      expect(strokes.length, 2);
+      for (final stroke in strokes) {
+        expect(stroke.containsKey('polyline'), isFalse);
+        expect(stroke.keys.where((k) => k.contains('lat') || k.contains('lng')), isEmpty);
+        expect(stroke['shape'], isA<String>());
+      }
+
+      // 重なり順は作品のストロークの並び、配置日時は作品に保存した値
+      final byLayer = {for (final s in strokes) s['groupId']: s};
+      expect(byLayer['walk-a']!['layer'], 0);
+      expect(byLayer['walk-b']!['layer'], 1);
+      expect(
+          DateTime.parse(byLayer['walk-a']!['placedAt'] as String)
+              .isAtSameMomentAs(placedAt),
+          isTrue);
+      expect(byLayer['walk-b']!['placedAt'], isNull);
     });
   });
 
