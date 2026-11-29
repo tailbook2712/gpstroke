@@ -15,6 +15,7 @@
 		6F8ACC7C2EB0E36E00667C36 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A5E1CEE291C65186A92A004D /* Pods_Runner.framework */; };
 		6F8ACC7D2EB0E36E00667C36 /* Pods_Runner.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A5E1CEE291C65186A92A004D /* Pods_Runner.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		8A1C22012EB1000100A1B2C3 /* HealthKitWorkoutChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A1C22022EB1000100A1B2C3 /* HealthKitWorkoutChannel.swift */; };
+		8A1C22032EB1000100A1B2C3 /* PermissionsChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A1C22042EB1000100A1B2C3 /* PermissionsChannel.swift */; };
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
 		7B48F0648D16121837E1C442 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 8CC5FBCE3210CEA120F177FA /* GoogleService-Info.plist */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
@@ -62,6 +63,7 @@
 		6FBB73492EBF01F400E1E685 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 		74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Runner-Bridging-Header.h"; sourceTree = "<group>"; };
 		8A1C22022EB1000100A1B2C3 /* HealthKitWorkoutChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitWorkoutChannel.swift; sourceTree = "<group>"; };
+		8A1C22042EB1000100A1B2C3 /* PermissionsChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionsChannel.swift; sourceTree = "<group>"; };
 		74858FAE1ED2DC5600515810 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		8CC5FBCE3210CEA120F177FA /* GoogleService-Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = "GoogleService-Info.plist"; path = "Runner/GoogleService-Info.plist"; sourceTree = "<group>"; };
@@ -150,6 +152,7 @@
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				8A1C22022EB1000100A1B2C3 /* HealthKitWorkoutChannel.swift */,
+				8A1C22042EB1000100A1B2C3 /* PermissionsChannel.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -415,6 +418,7 @@
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				8A1C22012EB1000100A1B2C3 /* HealthKitWorkoutChannel.swift in Sources */,
+				8A1C22032EB1000100A1B2C3 /* PermissionsChannel.swift in Sources */,
 				6F5D97032CC0D0B0009B3B19 /* Environment.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 			);

@@ -44,6 +44,8 @@ enum TrajectorySource {
 /// endedAt      Timestamp  最後の点の時刻
 /// distanceKm   number
 /// steps        number
+/// stepsEstimated bool   歩数を距離と身長から推定したか（歩数計や記録ファイルから歩数が
+///                       分からなかった）。この印を付ける前に保存した軌跡には無い
 /// polyline     string     緯度経度（Encoded Polyline、小数 6 桁）
 /// timeOffsets  string     各点の時刻（startedAt からのミリ秒を encodeIntDeltas で）
 /// createdAt    Timestamp  保存した日時（サーバー時刻）
@@ -65,12 +67,18 @@ class Trajectory {
 
   final int steps;
 
+  /// 歩数を距離と身長から推定したか（false なら歩数計や記録ファイルの歩数）
+  ///
+  /// 推定するようになる前に保存した軌跡は、推定していても false になる
+  final bool stepsEstimated;
+
   Trajectory({
     required this.id,
     required this.source,
     required this.points,
     required this.distanceKm,
     required this.steps,
+    this.stepsEstimated = false,
   }) : assert(points.isNotEmpty);
 
   /// 緯度経度を保存するときの小数点以下の桁数（6 桁 ≒ 10 cm）
@@ -91,6 +99,7 @@ class Trajectory {
       'endedAt': Timestamp.fromDate(endedAt),
       'distanceKm': distanceKm,
       'steps': steps,
+      'stepsEstimated': stepsEstimated,
       'polyline': encodePolyline(
         points
             .map((p) => {'latitude': p.latitude, 'longitude': p.longitude})
@@ -135,6 +144,7 @@ class Trajectory {
       ],
       distanceKm: (data['distanceKm'] as num?)?.toDouble() ?? 0.0,
       steps: (data['steps'] as num?)?.toInt() ?? 0,
+      stepsEstimated: data['stepsEstimated'] == true,
     );
   }
 

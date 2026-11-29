@@ -2,6 +2,8 @@ import 'package:xml/xml.dart' as xml;
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 
+import 'utils/step_estimation.dart';
+
 /// TCX ファイルから軌跡情報を抽出するクラス
 class TcxParser {
   /// ヘルパー: localNameで要素を検索
@@ -245,7 +247,6 @@ class TcxParser {
     }
   }
 
-  /// ストライド長を身長から計算（Grubbs公式）
   /// Lap/Extensions/LX/Steps から歩数を取得（なければ null）
   static int? _findLapSteps(xml.XmlElement lap) {
     final extensions = _findElementByLocalName(lap, 'Extensions');
@@ -254,23 +255,6 @@ class TcxParser {
     if (lx == null) return null;
     final steps = _findElementByLocalName(lx, 'Steps');
     return steps == null ? null : int.tryParse(steps.innerText.trim());
-  }
-
-  /// stride_length = 0.413 × height(m)
-  static double _calculateStrideLength(double heightCm) {
-    return 0.413 * (heightCm / 100);
-  }
-
-  /// 歩数を計算
-  /// steps = distance(m) / stride_length(m)
-  static int estimateSteps(double distanceMeters, double userHeightCm) {
-    final strideLength = _calculateStrideLength(userHeightCm);
-    if (strideLength <= 0) {
-      print('警告: ストライド長が不正です');
-      return 0;
-    }
-    final steps = (distanceMeters / strideLength).toInt();
-    return steps;
   }
 }
 

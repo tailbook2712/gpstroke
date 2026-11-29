@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'tcx_parser.dart';
+import 'utils/step_estimation.dart';
 
 /// HealthKit から取得したワークアウト（ルート付き）
 class SmartwatchWorkout {
@@ -135,7 +136,7 @@ class HealthKitService {
     final recordedSteps = (item['steps'] as num?)?.toInt();
     final isStepsEstimated = recordedSteps == null || recordedSteps <= 0;
     final steps = isStepsEstimated
-        ? TcxParser.estimateSteps(distanceMeters, userHeightCm)
+        ? estimateSteps(distanceMeters, userHeightCm)
         : recordedSteps;
 
     return SmartwatchWorkout(

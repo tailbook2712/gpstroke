@@ -7,6 +7,7 @@ import 'tcx_parser.dart';
 import 'healthkit_service.dart';
 import 'trajectory.dart';
 import 'trajectory_store.dart';
+import 'utils/step_estimation.dart';
 
 /// インポート方法（セグメントコントロールで切り替え）
 enum _ImportMode { appleWatch, file }
@@ -21,7 +22,7 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
   List<GarminActivityData> _importedActivities = []; // ファイルから読み込んだもの
   bool _isLoading = false;
   _ImportMode _mode = _ImportMode.appleWatch;
-  double _userHeightCm = 170.0; // デフォルト170cm
+  double _userHeightCm = defaultUserHeightCm;
 
   // スマートウォッチ（HealthKit）連携
   bool _isHealthKitAvailable = false;
@@ -193,17 +194,17 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
 
   /// SharedPreferencesから身長を読み込み
   Future<void> _loadUserHeight() async {
-    final prefs = await SharedPreferences.getInstance();
+    final height = await loadUserHeightCm();
     if (!mounted) return;
     setState(() {
-      _userHeightCm = prefs.getDouble('user_height_cm') ?? 170.0;
+      _userHeightCm = height;
     });
   }
 
   /// 身長を保存
   Future<void> _saveUserHeight(double height) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('user_height_cm', height);
+    await prefs.setDouble(userHeightPrefKey, height);
     setState(() {
       _userHeightCm = height;
     });
@@ -226,7 +227,7 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
               keyboardType: TextInputType.number,
               decoration: InputDecoration(
                 labelText: '身長 (cm)',
-                hintText: '例: 170',
+                hintText: '例: 160',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -401,6 +402,7 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
           points: activity.positions,
           distanceKm: activity.distance,
           steps: activity.steps,
+          stepsEstimated: activity.isStepsEstimated,
         ));
         if (!saved) continue;
 

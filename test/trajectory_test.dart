@@ -59,6 +59,32 @@ void main() {
       expect(restored.endedAt, points.last.timestamp);
     });
 
+    test('歩数を推定したかを保存し、印の無い以前の軌跡は推定していない扱いにする', () {
+      final estimated = Trajectory(
+        id: 'abc',
+        source: TrajectorySource.gps,
+        points: points,
+        distanceKm: 1.0,
+        steps: 2421,
+        stepsEstimated: true,
+      );
+      final data = estimated.toFirestore();
+      expect(data['stepsEstimated'], isTrue);
+      expect(Trajectory.fromFirestore('abc', data).stepsEstimated, isTrue);
+
+      final measured = Trajectory(
+        id: 'abc',
+        source: TrajectorySource.gps,
+        points: points,
+        distanceKm: 1.0,
+        steps: 1600,
+      );
+      expect(measured.toFirestore()['stepsEstimated'], isFalse);
+
+      final old = measured.toFirestore()..remove('stepsEstimated');
+      expect(Trajectory.fromFirestore('abc', old).stepsEstimated, isFalse);
+    });
+
     test('記録日時・最後の点の時刻は Timestamp で保存する', () {
       final data = Trajectory(
         id: 'abc',
