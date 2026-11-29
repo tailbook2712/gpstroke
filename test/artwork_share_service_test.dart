@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:walk_tracker_app/artwork_share_service.dart';
 import 'package:walk_tracker_app/utils/polyline_codec.dart';
@@ -11,6 +13,7 @@ Map<String, dynamic> _trajectory({
   double? dy,
   double scale = 1.0,
   double rotation = 0.0,
+  String? placedAt,
   Map<String, dynamic>? details,
 }) {
   return {
@@ -31,9 +34,16 @@ Map<String, dynamic> _trajectory({
     },
     'scale': scale,
     'rotation': rotation,
+    'placedAt': placedAt,
     if (details != null) 'details': details,
   };
 }
+
+/// 地図を公開しない共有データのストロークの形（0〜1 の x, y）を読む
+List<({double x, double y})> _decodeShape(Map<String, dynamic> stroke) => [
+      for (final p in decodePolyline(stroke['shape'] as String))
+        (x: p['longitude'] as double, y: p['latitude'] as double),
+    ];
 
 void main() {
   group('ArtworkShareService.buildSharePayload', () {
@@ -53,6 +63,7 @@ void main() {
             absoluteY: 200.0,
             scale: 1.5,
             rotation: 0.3,
+            placedAt: '2026-09-03T00:01:00.000Z',
             details: {
               'groupId': 'g-new',
               'date': '2026-09-02T08:00:00.000Z',
@@ -101,9 +112,14 @@ void main() {
       expect(payload['strokeCount'], 2);
       expect(payload['totalSteps'], 2000);
       expect(payload['totalDistance'], closeTo(1.5, 1e-9));
+      expect(payload['showLocation'], isTrue);
 
       final strokes = payload['strokes'] as List<Map<String, dynamic>>;
       expect(strokes.map((s) => s['groupId']), ['g-old', 'g-new']);
+      // 作品の重なり順（作品ファイル内の並び）と配置日時も持つ
+      expect(strokes.map((s) => s['layer']), [1, 0]);
+      expect(strokes.map((s) => s['placedAt']), [null, '2026-09-03T00:01:00.000Z']);
+      expect(strokes.every((s) => !s.containsKey('shape')), isTrue);
 
       final newer = strokes[1];
       expect(newer['x'], 100.0);
@@ -118,6 +134,80 @@ void main() {
       final decoded = decodePolyline(newer['polyline'] as String);
       expect(decoded[0]['latitude'], closeTo(35.0, 1e-9));
       expect(decoded[1]['longitude'], closeTo(135.001, 1e-9));
+    });
+
+    test('地図を公開しないときは緯度経度を入れず、0〜1 にそろえた形だけを入れる', () async {
+      final data = {
+        'canvasWidth': 390.0,
+        'canvasHeight': 700.0,
+        'trajectories': [
+          // 北へ 0.002 度、東へ 0.001 度歩いた L 字
+          _trajectory(
+            latLngs: [
+              [35.0, 135.0],
+              [35.002, 135.0],
+              [35.002, 135.001],
+            ],
+            firstTimestamp: '2026-09-01T07:30:00.000Z',
+            absoluteX: 120.0,
+            absoluteY: 340.0,
+            scale: 2.0,
+            rotation: 0.5,
+            placedAt: '2026-09-03T00:01:00.000Z',
+            details: {
+              'groupId': 'g-1',
+              'date': '2026-09-01T07:30:00.000Z',
+              'steps': 800,
+              'distance': 0.3,
+            },
+          ),
+        ],
+        'meta': {'artworkName': '散歩', 'artworkId': 'art-1'},
+      };
+
+      final payload = await ArtworkShareService.buildSharePayload(
+        data,
+        shareId: 'share123',
+        ownerUid: 'uid-1',
+        showLocation: false,
+      );
+
+      expect(payload['showLocation'], isFalse);
+      final stroke = (payload['strokes'] as List<Map<String, dynamic>>).single;
+      expect(stroke.containsKey('polyline'), isFalse);
+      // 場所以外の情報はそのまま
+      expect(stroke['x'], 120.0);
+      expect(stroke['y'], 340.0);
+      expect(stroke['scale'], 2.0);
+      expect(stroke['rotation'], 0.5);
+      expect(stroke['layer'], 0);
+      expect(stroke['placedAt'], '2026-09-03T00:01:00.000Z');
+      expect(stroke['date'], '2026-09-01T07:30:00.000Z');
+      expect(stroke['steps'], 800);
+      expect(stroke['distance'], 0.3);
+      expect(stroke['pointCount'], 3);
+
+      // 南西の端が (0, 0)、長い辺（南北）が 1。東西はメルカトル図法で cos(緯度) 倍に縮む
+      final shape = _decodeShape(stroke);
+      expect(shape.length, 3);
+      expect(shape[0].x, closeTo(0.0, 1e-5));
+      expect(shape[0].y, closeTo(0.0, 1e-5));
+      expect(shape[1].x, closeTo(0.0, 1e-5));
+      expect(shape[1].y, closeTo(1.0, 1e-5));
+      expect(shape[2].x, closeTo(0.5 * cos(35.0 * pi / 180), 1e-3));
+      expect(shape[2].y, closeTo(1.0, 1e-5));
+    });
+
+    test('normalizedShape: 点が無ければ空、1 点だけなら原点にする', () {
+      expect(ArtworkShareService.normalizedShape(const []), isEmpty);
+      expect(
+        ArtworkShareService.normalizedShape(const [
+          {'latitude': 41.78, 'longitude': 140.75},
+        ]),
+        [
+          {'latitude': 0.0, 'longitude': 0.0},
+        ],
+      );
     });
 
     test('旧形式（相対座標）の位置はキャンバスサイズから絶対座標に変換する', () async {

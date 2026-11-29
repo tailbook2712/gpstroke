@@ -87,6 +87,7 @@ DateTime? parseTime(Object? value) {
 /// totalDistanceKm    number   一覧表示用（軌跡は書き換えないので、保存時に計算して持つ）
 /// totalSteps         number
 /// shareId            string?  共有したときの共有 ID
+/// showLocation       bool?    共有ページで歩いた場所（地図）を公開するか。未設定は [sharesLocation]
 /// schemaVersion      2
 /// ```
 class Artwork {
@@ -105,6 +106,9 @@ class Artwork {
   final int totalSteps;
   final String? shareId;
 
+  /// 共有ページで、歩いた場所（地図）を公開するか（未設定なら null）
+  final bool? showLocation;
+
   const Artwork({
     required this.id,
     required this.name,
@@ -117,7 +121,13 @@ class Artwork {
     required this.totalDistanceKm,
     required this.totalSteps,
     this.shareId,
+    this.showLocation,
   });
+
+  /// 共有ページで、歩いた場所（地図）を公開するか
+  ///
+  /// 設定を作る前から共有している作品は、地図付きで公開していたので、公開とみなす
+  bool get sharesLocation => showLocation ?? shareId != null;
 
   /// 新しい形式の作品ドキュメントか（以前の形式は `trajectories` に座標をコピーで持っていた）
   static bool isCurrentFormat(Map<String, dynamic> data) =>
@@ -127,6 +137,7 @@ class Artwork {
   Artwork copyWith({
     String? shareId,
     bool clearShareId = false,
+    bool? showLocation,
     DateTime? updatedAt,
   }) =>
       Artwork(
@@ -141,6 +152,7 @@ class Artwork {
         totalDistanceKm: totalDistanceKm,
         totalSteps: totalSteps,
         shareId: clearShareId ? null : (shareId ?? this.shareId),
+        showLocation: showLocation ?? this.showLocation,
       );
 
   Map<String, dynamic> toFirestore() => {
@@ -154,6 +166,7 @@ class Artwork {
         'totalDistanceKm': totalDistanceKm,
         'totalSteps': totalSteps,
         'shareId': shareId,
+        'showLocation': showLocation,
         'schemaVersion': schemaVersion,
       };
 
@@ -180,6 +193,7 @@ class Artwork {
       totalDistanceKm: (data['totalDistanceKm'] as num?)?.toDouble() ?? 0.0,
       totalSteps: (data['totalSteps'] as num?)?.toInt() ?? 0,
       shareId: data['shareId'] as String?,
+      showLocation: data['showLocation'] as bool?,
     );
   }
 

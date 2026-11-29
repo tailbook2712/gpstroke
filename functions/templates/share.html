@@ -323,9 +323,12 @@ const mercY = lat => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI / 180) / 2))
 const invMercX = x => x * 180 / Math.PI;
 const invMercY = y => (2 * (Math.atan(Math.exp(y)) - Math.PI / 4)) * 180 / Math.PI;
 
-/** PolylinePainter.getDrawingParameters + 座標変換の移植 */
-function computeDrawing(points) {
-  const coords = points.map(p => ({ x: mercX(p.lng), y: mercY(p.lat) }));
+/**
+ * PolylinePainter.getDrawingParameters + 座標変換の移植
+ *
+ * coords は平面にした座標（y は北が大きい）
+ */
+function drawingFromCoords(coords) {
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const c of coords) {
     if (c.x < minX) minX = c.x; if (c.x > maxX) maxX = c.x;
@@ -348,13 +351,28 @@ function computeDrawing(points) {
     x: (c.x - minX) / xr * scaleX + offX,
     y: TRAJECTORY_SIZE - ((c.y - minY) / yr * scaleY + offY),
   }));
+  return { minX, maxX, minY, maxY, xr, yr, scaleX, scaleY, offX, offY, pixels };
+}
+
+/** 緯度経度の点から描く（地図を公開する共有データ） */
+function computeDrawing(points) {
+  const drawing = drawingFromCoords(points.map(p => ({ x: mercX(p.lng), y: mercY(p.lat) })));
   let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
   for (const p of points) {
     if (p.lat < minLat) minLat = p.lat; if (p.lat > maxLat) maxLat = p.lat;
     if (p.lng < minLng) minLng = p.lng; if (p.lng > maxLng) maxLng = p.lng;
   }
-  return { minX, maxX, minY, maxY, xr, yr, scaleX, scaleY, offX, offY, pixels,
-           minLat, maxLat, minLng, maxLng };
+  return { ...drawing, minLat, maxLat, minLng, maxLng };
+}
+
+/**
+ * ストロークの形だけから描く（地図を公開しない共有データ）
+ *
+ * 形はアプリがメルカトル図法で平面にしてから 0〜1 にそろえた座標（lat が縦、lng が横）。
+ * 縦横の比を保っているので、緯度経度から描いたときと同じ形になる
+ */
+function computeShapeDrawing(points) {
+  return drawingFromCoords(points.map(p => ({ x: p.lng, y: p.lat })));
 }
 
 /**
@@ -434,24 +452,33 @@ function setStatus(text, spinner) {
 }
 function hideStatus() { $('status').classList.add('hidden'); }
 
+/** 歩いた場所（地図）を公開している共有データか（設定ができる前の共有データは公開） */
+const showsLocation = doc => doc.showLocation !== false;
+
 function loadArtwork(doc) {
   viewer.artwork = doc;
+  const withLocation = showsLocation(doc);
   viewer.strokes = (doc.strokes || []).map((s, i) => {
-    const points = decodePolyline(s.polyline || '');
+    // 地図を公開しない共有データには緯度経度が無く、形（shape）だけがある
+    const points = decodePolyline((withLocation ? s.polyline : s.shape) || '');
+    const drawing = points.length
+      ? (withLocation ? computeDrawing(points) : computeShapeDrawing(points))
+      : null;
     return {
       index: i,
-      points,
+      points: withLocation ? points : [],
       x: Number(s.x), y: Number(s.y),
       scale: Number(s.scale) || 1, rotation: Number(s.rotation) || 0,
       date: s.date, steps: Number(s.steps) || 0, distance: Number(s.distance) || 0,
-      drawing: points.length ? computeDrawing(points) : null,
+      drawing,
     };
   }).filter(s => s.drawing);
 
   $('artwork-name').textContent = doc.artworkName || 'GPStroke';
   document.title = `${doc.artworkName || '作品'} | GPStroke`;
   $('artwork-summary').textContent =
-    `${viewer.strokes.length} ストローク · ${formatSteps(doc.totalSteps)} · ${formatKm(doc.totalDistance)}`;
+    `${viewer.strokes.length} ストローク · ${formatSteps(doc.totalSteps)} · ${formatKm(doc.totalDistance)}` +
+    (withLocation ? '' : ' · 場所は非公開');
 
   const progress = $('progress');
   progress.innerHTML = '';
@@ -807,7 +834,8 @@ async function main() {
     setStatus('作品が見つかりませんでした。<br>共有が解除されたか、リンクが正しくない可能性があります。', false);
     return;
   }
-  loadMapsApi();
+  // 場所を公開していない作品は、地図を読み込まずに再生する
+  if (showsLocation(doc)) loadMapsApi(); else viewer.mapsFailed = true;
   if (!doc.strokes || !doc.strokes.length || !doc.canvasWidth || !doc.canvasHeight) {
     setStatus('この作品には再生できるストロークがありません。', false);
     return;

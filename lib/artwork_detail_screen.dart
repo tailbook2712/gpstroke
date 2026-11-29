@@ -114,6 +114,9 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
   // 共有中なら共有 ID（共有していなければ null）
   String? _shareId;
 
+  // 共有ページで歩いた場所（地図）を公開しているか
+  bool _showLocation = false;
+
   @override
   void initState() {
     super.initState();
@@ -141,9 +144,13 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
     // 共有の状態は、この画面の外（ほかの画面での共有・停止）で変わっていることがあるため、
     // 手元の最新の作品から読む
     _shareId = widget.artwork.shareId;
+    _showLocation = widget.artwork.sharesLocation;
     ArtworkStore.get(widget.artwork.id).then((artwork) {
       if (!mounted || artwork == null) return;
-      setState(() => _shareId = artwork.shareId);
+      setState(() {
+        _shareId = artwork.shareId;
+        _showLocation = artwork.sharesLocation;
+      });
     });
   }
 
@@ -488,25 +495,112 @@ _currentTrajectoryIndex = -1;
     }
   }
 
-  // 共有ボタン: 共有していない作品はリンクを作って送る。共有中の作品は、
-  // リンクを送り直すか、共有を停止するかを選ぶ
+  // 共有ボタン: 共有していない作品は、地図を公開するかを選んでからリンクを作って送る。
+  // 共有中の作品は、リンクを送り直すか、地図の公開を切り替えるか、共有を停止するかを選ぶ
   Future<void> _onSharePressed() async {
     if (_shareId == null) {
-      await _shareArtwork();
+      await _showNewShareSheet();
     } else {
       await _showSharingSheet();
     }
   }
 
+  // 共有していない作品: 歩いた場所（地図）を公開するかを選んでから、リンクを作る
+  Future<void> _showNewShareSheet() async {
+    // 新しく共有するときは、地図を公開しないところから選ぶ
+    var showLocation = false;
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                child: Text(
+                  '作品を共有',
+                  style: Theme.of(sheetContext).textTheme.titleMedium,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text(
+                  'リンクを知っている人は、アプリがなくてもブラウザで作品のスライドショーを見られます。',
+                  style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+                ),
+              ),
+              _buildShowLocationTile(
+                value: showLocation,
+                onChanged: (value) => setSheetState(() => showLocation = value),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.share),
+                    label: const Text('リンクを作成して共有'),
+                    onPressed: () => Navigator.pop(sheetContext, true),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _shareArtwork(showLocation: showLocation);
+  }
+
+  // 地図を公開するかのスイッチ（共有前のシートと共有中のシートで使う）
+  //
+  // [busy] の間は、共有ページを書き換え中として切り替えられなくする
+  Widget _buildShowLocationTile({
+    required bool value,
+    required ValueChanged<bool> onChanged,
+    bool busy = false,
+  }) {
+    return SwitchListTile(
+      secondary: busy
+          ? const SizedBox(
+              width: 24,
+              height: 24,
+              child: Padding(
+                padding: EdgeInsets.all(2),
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
+          : const Icon(Icons.map_outlined),
+      title: const Text('歩いた場所（地図）を公開する'),
+      subtitle: Text(busy
+          ? '共有ページを書き換えています'
+          : value
+              ? '各ストロークを歩いた場所が地図に出ます。自宅の周りなど、知られたくない場所がないか確かめてください'
+              : '地図は出しません。ストロークの形と、記録日時・歩数・距離だけを見せます'),
+      value: value,
+      onChanged: busy ? null : onChanged,
+    );
+  }
+
   // 作品のスライドショーを再生できる共有リンクを生成し、OS の共有シートを開く
-  Future<void> _shareArtwork() async {
+  //
+  // [showLocation] を省略したときは、作品に保存した地図の公開設定のまま共有する
+  Future<void> _shareArtwork({bool? showLocation}) async {
     if (_isSharing) return;
     setState(() => _isSharing = true);
 
     try {
-      final result = await ArtworkShareService().shareArtwork(widget.artwork);
+      final result = await ArtworkShareService()
+          .shareArtwork(widget.artwork, showLocation: showLocation);
       if (!mounted) return;
-      setState(() => _shareId = result.shareId);
+      setState(() {
+        _shareId = result.shareId;
+        _showLocation = result.showLocation;
+      });
 
       // iPad では共有シートの表示位置が必要
       final box = context.findRenderObject() as RenderBox?;
@@ -535,52 +629,155 @@ _currentTrajectoryIndex = -1;
     }
   }
 
-  // 共有中の作品: リンクを送り直すか、共有を停止するかを選ぶ
+  // 共有中の作品: 地図の公開を切り替えるか、リンクを送り直すか、共有を停止するかを選ぶ
+  //
+  // 地図の公開は、シートを開いたまま切り替えて、同じリンクのページを書き換える
   Future<void> _showSharingSheet() async {
     final shareId = _shareId;
     if (shareId == null) return;
 
+    // 書き換え中の値（書き換えていなければ null）と、書き換えた結果の知らせ
+    bool? pendingShowLocation;
+    String? notice;
+    var noticeIsError = false;
+
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
-              child: Text(
-                'この作品を共有中です',
-                style: Theme.of(sheetContext).textTheme.titleMedium,
-              ),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, setSheetState) {
+          Future<void> changeShowLocation(bool value) async {
+            if (value && !await _confirmShowLocation()) return;
+            if (!sheetContext.mounted) return;
+            setSheetState(() {
+              pendingShowLocation = value;
+              notice = null;
+            });
+
+            final error = await _updateShowLocation(value);
+            final message = error ??
+                '${value ? '地図を公開しました' : '地図を非公開にしました'}'
+                    '（ページへの反映まで1分ほどかかることがあります）';
+            if (sheetContext.mounted) {
+              setSheetState(() {
+                pendingShowLocation = null;
+                notice = message;
+                noticeIsError = error != null;
+              });
+            } else if (mounted) {
+              // 書き換えの途中でシートを閉じたときは、画面の下に出す
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(message)));
+            }
+          }
+
+          final busy = pendingShowLocation != null;
+          final currentNotice = notice;
+          return SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                  child: Text(
+                    'この作品を共有中です',
+                    style: Theme.of(sheetContext).textTheme.titleMedium,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: SelectableText(
+                    ArtworkShareService.buildShareUrl(shareId),
+                    style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+                  ),
+                ),
+                _buildShowLocationTile(
+                  value: pendingShowLocation ?? _showLocation,
+                  busy: busy,
+                  onChanged: changeShowLocation,
+                ),
+                if (currentNotice != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                    child: Text(
+                      currentNotice,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: noticeIsError ? Colors.red : Colors.grey[700],
+                      ),
+                    ),
+                  ),
+                ListTile(
+                  enabled: !busy,
+                  leading: const Icon(Icons.share),
+                  title: const Text('リンクをもう一度送る'),
+                  onTap: () => Navigator.pop(sheetContext, 'resend'),
+                ),
+                ListTile(
+                  enabled: !busy,
+                  leading: const Icon(Icons.link_off, color: Colors.red),
+                  title: const Text('共有を停止',
+                      style: TextStyle(color: Colors.red)),
+                  subtitle: const Text('このリンクで作品を見られなくなります'),
+                  onTap: () => Navigator.pop(sheetContext, 'stop'),
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: SelectableText(
-                ArtworkShareService.buildShareUrl(shareId),
-                style: TextStyle(fontSize: 13, color: Colors.grey[700]),
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.share),
-              title: const Text('リンクをもう一度送る'),
-              onTap: () => Navigator.pop(sheetContext, 'resend'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.link_off, color: Colors.red),
-              title: const Text('共有を停止',
-                  style: TextStyle(color: Colors.red)),
-              subtitle: const Text('このリンクで作品を見られなくなります'),
-              onTap: () => Navigator.pop(sheetContext, 'stop'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
     if (!mounted) return;
     if (action == 'resend') await _shareArtwork();
     if (action == 'stop') await _confirmStopSharing();
+  }
+
+  // 地図を公開する前に確かめる
+  Future<bool> _confirmShowLocation() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('歩いた場所を公開しますか？'),
+        content: const Text(
+          'このリンクを知っている人は、各ストロークを歩いた場所を地図で見られるようになります。\n'
+          '自宅の周りなど、知られたくない場所がないか確かめてください。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('キャンセル'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('公開'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  // 共有中の作品の地図の公開を切り替え、同じリンクのページを書き換える
+  // （書き換えられなかったときは、画面に出す理由を返す）
+  Future<String?> _updateShowLocation(bool showLocation) async {
+    setState(() => _isSharing = true);
+    try {
+      final result = await ArtworkShareService()
+          .shareArtwork(widget.artwork, showLocation: showLocation);
+      if (mounted) {
+        setState(() {
+          _shareId = result.shareId;
+          _showLocation = result.showLocation;
+        });
+      }
+      return null;
+    } catch (e) {
+      print("❌ 地図の公開設定の変更に失敗: $e");
+      return '地図の公開設定を変えられませんでした: $e';
+    } finally {
+      if (mounted) setState(() => _isSharing = false);
+    }
   }
 
   // 確認してから共有を停止する
@@ -613,7 +810,10 @@ _currentTrajectoryIndex = -1;
     try {
       final updated = await ArtworkStore.stopSharing(widget.artwork);
       if (!mounted) return;
-      setState(() => _shareId = updated.shareId);
+      setState(() {
+        _shareId = updated.shareId;
+        _showLocation = updated.sharesLocation;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('共有を停止しました')),
       );
