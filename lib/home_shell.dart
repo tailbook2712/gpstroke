@@ -24,6 +24,7 @@ class HomeShellActions {
   const HomeShellActions({
     required this.setCanvasOpen,
     required this.walkRoute,
+    required this.openTab,
   });
 
   /// 作品の制作でキャンバスを開いているか（開いている間は下のバーを隠す）
@@ -32,6 +33,9 @@ class HomeShellActions {
   /// ルート提案で「このルートで歩く」が選ばれたとき、記録のタブに移ってルート追従にする
   /// （{'routePath': List<LatLng>, 'metadata': Map}）
   final ValueChanged<Map<String, dynamic>> walkRoute;
+
+  /// ほかのタブに移る（保存したルートが無いときに、作品の制作でルートを作る など）
+  final ValueChanged<HomeTab> openTab;
 }
 
 /// 主要な画面を、下のナビゲーションバー（Material 3 の NavigationBar）で切り替える（#128）
@@ -47,8 +51,9 @@ class HomeShell extends StatefulWidget {
 
   /// 記録のタブを作る（テストで差し替える。既定は WalkingTrackerScreen）
   final Widget Function(
-          bool isActive, ValueNotifier<Map<String, dynamic>?> suggestedRoute)?
-      recordTabBuilder;
+      bool isActive,
+      ValueNotifier<Map<String, dynamic>?> suggestedRoute,
+      HomeShellActions actions)? recordTabBuilder;
 
   /// 記録以外のタブを作る（テストで差し替える）
   final Widget Function(HomeTab tab, HomeShellActions actions)? tabBuilder;
@@ -79,6 +84,9 @@ class _HomeShellState extends State<HomeShell> {
       });
       _suggestedRoute.value = route;
     },
+    openTab: (tab) {
+      if (mounted) _select(tab);
+    },
   );
 
   @override
@@ -96,8 +104,12 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _buildRecordTab(bool isActive) =>
-      widget.recordTabBuilder?.call(isActive, _suggestedRoute) ??
-      WalkingTrackerScreen(isActive: isActive, suggestedRoute: _suggestedRoute);
+      widget.recordTabBuilder?.call(isActive, _suggestedRoute, _actions) ??
+      WalkingTrackerScreen(
+        isActive: isActive,
+        suggestedRoute: _suggestedRoute,
+        onOpenCreation: () => _actions.openTab(HomeTab.create),
+      );
 
   Widget _buildTab(HomeTab tab) {
     final builder = widget.tabBuilder;
