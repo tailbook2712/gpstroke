@@ -3,10 +3,12 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:walk_tracker_app/auth_service.dart';
 import 'package:walk_tracker_app/login_screen.dart';
 import 'package:walk_tracker_app/onboarding_screen.dart';
 import 'package:walk_tracker_app/route_service.dart';
+import 'package:walk_tracker_app/theme/app_theme.dart';
 import 'package:walk_tracker_app/walking_tracker_screen.dart';
 
 Future<void> main() async {
@@ -48,9 +50,17 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'GPStroke',
-      theme: ThemeData(
-        appBarTheme: const AppBarTheme(centerTitle: true),
-      ),
+      // 色・文字・形はデザイン定義書に沿ったテーマから読む
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      // ダークモードは、全画面の色をテーマに置き換えてから、端末の設定に従うようにする。
+      // それまではライトに固定する（色を直接書いた画面が、暗い背景で読めなくなるため）
+      themeMode: ThemeMode.light,
+      // アプリの言語は日本語。Material の部品の文言（戻る・コピーなど）を日本語にし、
+      // Android で漢字が中国語の字形で表示されないようにする
+      locale: const Locale('ja'),
+      supportedLocales: const [Locale('ja')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       // 記録画面が他画面に覆われたかを検知し、不要な位置情報利用を止めるため
       navigatorObservers: [appRouteObserver],
       home: _RootScreen(showOnboarding: showOnboarding),
