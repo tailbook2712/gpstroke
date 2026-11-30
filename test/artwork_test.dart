@@ -426,4 +426,34 @@ void main() {
     expect(compressed.bytes.length, lessThanOrEqualTo(ArtworkStore.maxImageBytes));
     expect(img.decodePng(compressed.bytes), isNotNull);
   });
+
+  group('作品画像のフィールドから画像を取り出す', () {
+    final small = img.Image(width: 4, height: 3);
+    img.fill(small, color: img.ColorRgb8(30, 144, 255));
+    final png = img.encodePng(small);
+
+    test('バイト型（Blob）はそのまま使う', () {
+      expect(ArtworkStore.imageBytesFrom(Blob(png)), png);
+    });
+
+    test('数の配列で保存された PNG は、バイト列に戻す', () {
+      final restored = ArtworkStore.imageBytesFrom(png.toList());
+      expect(restored, isA<Uint8List>());
+      expect(restored, png);
+      expect(img.decodePng(restored!)!.width, 4);
+    });
+
+    test('PNG でない配列や、読めない値は使わない', () {
+      // 先頭が PNG の印ではない
+      expect(ArtworkStore.imageBytesFrom([1, 2, 3, 4, 5, 6, 7, 8, 9]), isNull);
+      // バイトの範囲（0〜255）を外れた数がある
+      expect(ArtworkStore.imageBytesFrom([...png.take(8), 256]), isNull);
+      // 数以外が混ざっている
+      expect(ArtworkStore.imageBytesFrom([...png.take(8), 'a']), isNull);
+      // 短すぎる
+      expect(ArtworkStore.imageBytesFrom(png.take(4).toList()), isNull);
+      expect(ArtworkStore.imageBytesFrom(null), isNull);
+      expect(ArtworkStore.imageBytesFrom('iVBORw0KGgo='), isNull);
+    });
+  });
 }

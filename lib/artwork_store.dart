@@ -223,7 +223,9 @@ class ArtworkStore {
 
   /// 作品画像を返す（ない・取得できない場合は null）
   ///
-  /// 端末内にあればそれを使い、なければ Firestore から取得してキャッシュする
+  /// 端末内にあればそれを使い、なければ Firestore から取得してキャッシュする。
+  /// 数の配列で保存されてしまった画像（[imageBytesFrom]）は、表示したうえで
+  /// 正しい形（バイト型）で書き直す
   static Future<File?> loadImage(String artworkId) async {
     final userId = _userId;
     final cacheFile = await _imageCacheFile(userId, artworkId);
@@ -232,18 +234,47 @@ class ArtworkStore {
     try {
       final snapshot =
           await _imageDoc(userId, artworkId).get().timeout(_serverReadTimeout);
-      final blob = snapshot.data()?['image'];
-      if (blob is! Blob) {
+      final value = snapshot.data()?['image'];
+      final bytes = imageBytesFrom(value);
+      if (bytes == null) {
         print('❌ 作品画像が見つかりません: $artworkId');
         return null;
       }
       await cacheFile.parent.create(recursive: true);
-      await cacheFile.writeAsBytes(blob.bytes, flush: true);
+      await cacheFile.writeAsBytes(bytes, flush: true);
+
+      if (value is! Blob) {
+        // 書き直せなくても、端末内のキャッシュから表示はできる
+        print('🔧 数の配列で保存されていた作品画像を、バイト型で書き直します: $artworkId');
+        try {
+          await _saveImage(userId, artworkId, bytes);
+        } catch (e) {
+          print('❌ 作品画像の書き直しエラー ($artworkId): $e');
+        }
+      }
       return cacheFile;
     } catch (e) {
       print('❌ 作品画像の取得エラー ($artworkId): $e');
       return null;
     }
+  }
+
+  /// PNG のファイルの先頭 8 バイト
+  static const List<int> _pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+
+  /// 作品画像のフィールド（`artwork_images/{id}` の `image`）から画像のバイト列を取り出す
+  ///
+  /// 正しい形は Firestore のバイト型（Blob）。2026-11-29 に、PNG のバイト列が数の配列の
+  /// まま保存された画像が見つかったため、数の配列も、中身が PNG なら（先頭が PNG の印なら）
+  /// バイト列に戻す。それ以外は null
+  static Uint8List? imageBytesFrom(Object? value) {
+    if (value is Blob) return value.bytes;
+    if (value is! List || value.length < _pngSignature.length) return null;
+    if (!value.every((e) => e is int && e >= 0 && e <= 255)) return null;
+    for (var i = 0; i < _pngSignature.length; i++) {
+      if (value[i] != _pngSignature[i]) return null;
+    }
+    return Uint8List.fromList(value.cast<int>());
   }
 
   /// その端末で、端末内にだけある作品の移行（[migrateLocalFiles]）が終わっているか
