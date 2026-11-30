@@ -16,6 +16,17 @@ abstract final class AppTheme {
   /// 基本の色（今の軌跡の青。定義書の「色 > カラーパレット」）
   static const Color seed = Color(0xFF2196F3);
 
+  /// アプリの顔にあたる見た目（ログイン画面の背景・オンボーディングのアイコン）の
+  /// グラデーション。基本の色から深い青へ。ロゴとアプリアイコンが決まるまで使う
+  static const List<Color> brandGradientColors = [
+    seed,
+    Color(0xFF1976D2),
+    Color(0xFF1565C0),
+  ];
+
+  /// [brandGradientColors] の上に置く文字やアイコンの色（ライト・ダークで変えない）
+  static const Color onBrand = Color(0xFFFFFFFF);
+
   static ThemeData light() => _build(Brightness.light);
 
   static ThemeData dark() => _build(Brightness.dark);

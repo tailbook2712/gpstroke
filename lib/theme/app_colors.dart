@@ -21,6 +21,7 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.slideshowBackground,
     required this.stepsAccent,
     required this.distanceAccent,
+    required this.suggestedRoute,
   });
 
   /// 成功の色の元の色（緑）
@@ -58,6 +59,7 @@ class AppColors extends ThemeExtension<AppColors> {
       slideshowBackground: const Color(0xFF111318),
       stepsAccent: const Color(0xFF64B5F6),
       distanceAccent: const Color(0xFF81C784),
+      suggestedRoute: const Color(0xFF4CAF50),
     );
   }
 
@@ -95,6 +97,9 @@ class AppColors extends ThemeExtension<AppColors> {
   /// 記録情報の距離のアイコン
   final Color distanceAccent;
 
+  /// 地図に出す提案ルートの線（記録中の青い軌跡と分かれるよう緑にする）
+  final Color suggestedRoute;
+
   @override
   AppColors copyWith({
     Color? success,
@@ -111,6 +116,7 @@ class AppColors extends ThemeExtension<AppColors> {
     Color? slideshowBackground,
     Color? stepsAccent,
     Color? distanceAccent,
+    Color? suggestedRoute,
   }) =>
       AppColors(
         success: success ?? this.success,
@@ -127,6 +133,7 @@ class AppColors extends ThemeExtension<AppColors> {
         slideshowBackground: slideshowBackground ?? this.slideshowBackground,
         stepsAccent: stepsAccent ?? this.stepsAccent,
         distanceAccent: distanceAccent ?? this.distanceAccent,
+        suggestedRoute: suggestedRoute ?? this.suggestedRoute,
       );
 
   /// ライトとダークを切り替えるときのアニメーション用
@@ -149,6 +156,7 @@ class AppColors extends ThemeExtension<AppColors> {
       slideshowBackground: mix(slideshowBackground, other.slideshowBackground),
       stepsAccent: mix(stepsAccent, other.stepsAccent),
       distanceAccent: mix(distanceAccent, other.distanceAccent),
+      suggestedRoute: mix(suggestedRoute, other.suggestedRoute),
     );
   }
 }
