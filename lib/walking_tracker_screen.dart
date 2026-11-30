@@ -5,14 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flutter_background/flutter_background.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:walk_tracker_app/artwork_list_screen.dart';
-import 'package:walk_tracker_app/artwork_creation_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tutorial_coach_mark/tutorial_coach_mark.dart';
 import 'artwork_store.dart';
 import 'auth_service.dart';
 import 'draft_store.dart';
-import 'garmin_import_screen.dart';
 import 'legacy_data_cleanup.dart';
 import 'saved_route_list_screen.dart';
 import 'trajectory.dart';
@@ -41,10 +38,20 @@ class WalkingTrackerScreen extends StatefulWidget {
   /// ルートメタデータ（距離、類似度など）
   final Map<String, dynamic>? initialRouteMetadata;
 
+  /// 下のナビゲーションバーで、記録のタブが選ばれているか
+  /// （ほかのタブを見ている間は false。記録は続け、地図に現在地を出さない）
+  final bool isActive;
+
+  /// ルート提案で「このルートで歩く」が選ばれたときのルート
+  /// （{'routePath': List<LatLng>, 'metadata': Map}。受け取ったら null に戻す）
+  final ValueNotifier<Map<String, dynamic>?>? suggestedRoute;
+
   const WalkingTrackerScreen({
     Key? key,
     this.initialRoutePath,
     this.initialRouteMetadata,
+    this.isActive = true,
+    this.suggestedRoute,
   }) : super(key: key);
 
   @override
@@ -85,7 +92,11 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
 
   // 地図上の現在地表示（記録画面が最前面のときのみ有効にする）
   bool _isMapLocationEnabled = false;
-  bool _isScreenVisible = true;
+  // 記録画面の上に、別の画面が重なっていないか（RouteObserver で知る）
+  bool _isRouteVisible = true;
+
+  // 記録画面が見えているか（記録のタブが選ばれていて、上に別の画面が重なっていない）
+  bool get _isScreenVisible => _isRouteVisible && widget.isActive;
   bool _hasLocationPermission = false;
 
   // SharedPreferences バッファのメモリ上のコピー（毎回の読み込みを避ける）
@@ -119,12 +130,39 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     }
 
     WidgetsBinding.instance.addObserver(this);
+    widget.suggestedRoute?.addListener(_onSuggestedRoute);
 
     _initializeScreen(); // 非同期初期化処理をまとめたメソッド
 
     // コーチマーク表示後に位置情報の権限リクエストを行う
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _showWalkingCoachMarkIfNeeded();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant WalkingTrackerScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.suggestedRoute != widget.suggestedRoute) {
+      oldWidget.suggestedRoute?.removeListener(_onSuggestedRoute);
+      widget.suggestedRoute?.addListener(_onSuggestedRoute);
+    }
+    // タブを切り替えたら、地図の現在地の表示を切り替える
+    // （このあと build が呼ばれるので、setState はしない）
+    if (oldWidget.isActive != widget.isActive) {
+      _isMapLocationEnabled = _hasLocationPermission && _isScreenVisible;
+    }
+  }
+
+  /// 「このルートで歩く」で選ばれたルートを受け取り、ルート追従モードにする
+  void _onSuggestedRoute() {
+    final notifier = widget.suggestedRoute;
+    final route = notifier?.value;
+    if (notifier == null || route == null || route['routePath'] == null) return;
+    notifier.value = null;
+    // 記録のタブに切り替わってから、地図をルートに合わせる
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _applySuggestedRoute(route);
     });
   }
 
@@ -142,14 +180,14 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   // 他の画面（作品の制作・ギャラリー等）が上に積まれた
   @override
   void didPushNext() {
-    _isScreenVisible = false;
+    _isRouteVisible = false;
     _updateMapLocationLayer();
   }
 
   // 他の画面から記録画面に戻ってきた
   @override
   void didPopNext() {
-    _isScreenVisible = true;
+    _isRouteVisible = true;
     _updateMapLocationLayer();
   }
 
@@ -753,47 +791,6 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     await _clearPositionsBuffer();
   }
 
-  // アートワーク作成画面に遷移
-  void _navigateToArtworkCreationScreen() async {
-    final result = await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => ArtworkCreationScreen(),
-      ),
-    );
-
-    if (!mounted) return;
-
-    // ルート提案で「このルートで歩く」が選ばれた場合はルート追従モードにする
-    if (result is Map<String, dynamic> && result['routePath'] != null) {
-      _applySuggestedRoute(result);
-      return;
-    }
-
-    // 保存した作品は ArtworkStore に入るため、ギャラリーは開いたときに読み込む
-  }
-
-  // アートワークギャラリー画面に遷移
-  Future<void> _navigatetoArtworkGalleryScreen() async {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => ArtworkListScreen(),
-      ),
-    );
-  }
-
-  // Garmin インポート画面に遷移
-  // （取り込んだ軌跡は TrajectoryStore に入るため、戻ってから読み込み直す必要はない）
-  Future<void> _navigateToGarminImportScreen() async {
-    await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => GarminImportScreen(),
-      ),
-    );
-  }
-
   // 保存したルートの一覧から歩くルートを選択
   Future<void> _navigateToSavedRouteList() async {
     final result = await Navigator.push(
@@ -893,6 +890,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
 
   @override
   void dispose() {
+    widget.suggestedRoute?.removeListener(_onSuggestedRoute);
     appRouteObserver.unsubscribe(this);
     WidgetsBinding.instance.removeObserver(this);
     _flushPositionsBuffer();
@@ -1027,7 +1025,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
                 ),
               ),
             ),
-          // モード選択パネルとボタン（BottomNavigationBar の上）
+          // モード選択パネルとボタン（画面の下）
           Positioned(
             bottom: 60,
             left: 16,
@@ -1191,45 +1189,6 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
             ),
           ),
         ],
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        type: BottomNavigationBarType.fixed,
-        currentIndex: 0,
-        selectedItemColor: Colors.blue,
-        unselectedItemColor: Colors.grey,
-        items: [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.location_on),
-            label: '軌跡の記録',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.brush),
-            label: '作品の制作',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.download),
-            label: 'Garmin',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.collections),
-            label: 'ギャラリー',
-          ),
-        ],
-        onTap: (index) {
-          switch (index) {
-            case 0:
-              break;
-            case 1:
-              _navigateToArtworkCreationScreen();
-              break;
-            case 2:
-              _navigateToGarminImportScreen();
-              break;
-            case 3:
-              _navigatetoArtworkGalleryScreen();
-              break;
-          }
-        },
       ),
     );
   }

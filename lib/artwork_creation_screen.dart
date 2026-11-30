@@ -35,8 +35,19 @@ class ArtworkCreationScreen extends StatefulWidget {
   /// 指定すると制作ホームでのスケール選択を省き、この画面から選び直すこともできない。
   final double? fixedScaleBarDistance;
 
+  /// キャンバスを開いたとき・閉じたときに呼ばれる（開いている間は、下のナビゲーション
+  /// バーを隠すため。HomeShell が渡す）
+  final ValueChanged<bool>? onCanvasOpenChanged;
+
+  /// ルート提案で「このルートで歩く」が選ばれたときに呼ばれる
+  /// （{'routePath': List<LatLng>, 'metadata': Map}。HomeShell が記録のタブに移る）。
+  /// 渡されていないときは、この画面を閉じて呼び出し元に返す
+  final ValueChanged<Map<String, dynamic>>? onWalkRoute;
+
   ArtworkCreationScreen({
     this.fixedScaleBarDistance,
+    this.onCanvasOpenChanged,
+    this.onWalkRoute,
   });
 
   @override
@@ -579,7 +590,9 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('アートワークが保存されました!')),
         );
-        Navigator.pop(context, artwork);
+        // 制作のホームに戻る（作品に使った軌跡は、軌跡リストから外れる）
+        _returnToHome();
+        _loadTrajectories();
       }
     } catch (e) {
       // ローディングを閉じる
@@ -1057,8 +1070,13 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     if (!await _confirmLeaveForWalking()) return;
     if (!mounted) return;
 
-    // 軌跡の記録画面に戻り、ルート追従モードで歩けるようにする
-    Navigator.pop(context, routeResult);
+    // 記録のタブ（または呼び出し元の記録画面）に移り、ルート追従モードで歩けるようにする
+    final onWalkRoute = widget.onWalkRoute;
+    if (onWalkRoute != null) {
+      onWalkRoute(routeResult);
+    } else {
+      Navigator.pop(context, routeResult);
+    }
   }
 
   /// 歩きに行く前に、制作中のキャンバスを下書き保存するか確認する
@@ -1495,8 +1513,24 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     );
   }
 
+  // 最後に知らせた「キャンバスを開いているか」
+  bool? _notifiedCanvasOpen;
+
+  /// キャンバスを開いているか（スケールを決めたか）を、変わったときだけ知らせる
+  void _notifyCanvasOpen() {
+    final callback = widget.onCanvasOpenChanged;
+    final open = _scaleDecided;
+    if (callback == null || _notifiedCanvasOpen == open) return;
+    _notifiedCanvasOpen = open;
+    // build の途中で親の状態を変えないよう、描き終えてから知らせる
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) callback(open);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    _notifyCanvasOpen();
     double screenWidth = MediaQuery.of(context).size.width;
 
     final double expandedTouchArea = trajectorySize * 1.5; // 回転時の角もカバーできるように拡大
@@ -1519,6 +1553,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       },
       child: Scaffold(
       appBar: AppBar(
+        // タブの最初の画面では戻るボタンが自動では出ないため、明示する
+        leading: BackButton(onPressed: _handleBack),
         title: Text(_isRouteSketchMode ? 'ルートの形をスケッチ' : '作品の制作'),
         actions: [
           PopupMenuButton<String>(
@@ -2389,13 +2425,22 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         .where((positions) => positions.isNotEmpty)
         .toList();
 
-    return LayoutBuilder(builder: (context, constraints) {
-      // 制作キャンバスは、画面下部のパネルを除いた領域になる
-      final bottomPadding = MediaQuery.of(context).padding.bottom;
+    return Builder(builder: (context) {
+      // 制作キャンバスは、AppBar と画面下部のパネルを除いた領域になる。
+      // 制作ホームには下のナビゲーションバーが出るが、キャンバスを開くとバーは隠れるため、
+      // ホームの領域ではなく画面全体の寸法から、キャンバスを開いたときの大きさを求める
+      final view = MediaQueryData.fromView(View.of(context));
+      final appBarHeight =
+          AppBarTheme.of(context).toolbarHeight ?? kToolbarHeight;
       final canvasSize = Size(
-        constraints.maxWidth,
+        view.size.width,
         math.max(
-            0.0, constraints.maxHeight - _bottomPanelHeight - bottomPadding),
+            0.0,
+            view.size.height -
+                view.padding.top -
+                appBarHeight -
+                _bottomPanelHeight -
+                view.padding.bottom),
       );
       return ArtworkHomeView(
         trajectories: trajectories,

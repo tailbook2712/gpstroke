@@ -367,6 +367,14 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
     });
   }
 
+  /// 保存の対象に選んだアクティビティを、すべて外す
+  void _clearSelection() {
+    setState(() {
+      _importedActivities.clear();
+      _selectedWorkoutGroupIds.clear();
+    });
+  }
+
   /// 保存対象のアクティビティをすべてデータベースに保存
   Future<void> _saveAllActivities() async {
     final activitiesToSave = _activitiesToSave;
@@ -404,6 +412,8 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
           steps: activity.steps,
           stepsEstimated: activity.isStepsEstimated,
         ));
+        // この画面に残るため、保存した（または保存済みだった）ものは「取り込み済み」と出す
+        _savedGroupIds.add(groupId);
         if (!saved) continue;
 
         savedCount++;
@@ -417,12 +427,10 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
 
       if (!mounted) return;
 
+      // 下のナビゲーションバーのタブなので、保存した後もこの画面に残る
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('$savedCount 個のアクティビティを保存しました')),
       );
-
-      // 画面を閉じる（呼び出し元で軌跡を再読み込みさせる）
-      Navigator.pop(context, true);
     } catch (e) {
       setState(() {
         _isLoading = false;
@@ -673,7 +681,7 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('インポート'),
+        title: Text('軌跡のインポート'),
       ),
       body: Column(
         children: [
@@ -740,8 +748,8 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
                   ),
                   SizedBox(height: 8),
                   TextButton(
-                    onPressed: _isLoading ? null : () => Navigator.pop(context),
-                    child: Text('キャンセル'),
+                    onPressed: _isLoading ? null : _clearSelection,
+                    child: Text('選んだものを外す'),
                   ),
                 ],
               ),
