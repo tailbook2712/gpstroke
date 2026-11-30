@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:walk_tracker_app/auth_service.dart';
+import 'package:walk_tracker_app/home_shell.dart';
 import 'package:walk_tracker_app/login_screen.dart';
 import 'package:walk_tracker_app/onboarding_screen.dart';
 import 'package:walk_tracker_app/route_service.dart';
@@ -117,7 +118,7 @@ class AuthGate extends StatelessWidget {
         }
 
         if (snapshot.hasData) {
-          return const WalkingTrackerScreen();
+          return const HomeShell();
         }
 
         return const LoginScreen();
