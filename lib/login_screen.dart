@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'auth_service.dart';
+import 'theme/app_spacing.dart';
+import 'theme/app_theme.dart';
+import 'widgets/google_sign_in_button.dart';
 
 /// 軌跡アイコンを描画するカスタムペインター
 class _TrajectoryIconPainter extends CustomPainter {
@@ -63,7 +66,7 @@ class _TrajectoryIconPainter extends CustomPainter {
 
     // 始点マーカー
     final startPaint = Paint()
-      ..color = color.withOpacity(0.9)
+      ..color = color.withValues(alpha: 0.9)
       ..style = PaintingStyle.fill;
     canvas.drawCircle(
       Offset(size.width * 0.15, size.height * 0.85),
@@ -81,7 +84,7 @@ class _TrajectoryIconPainter extends CustomPainter {
       endPaint,
     );
     final endRing = Paint()
-      ..color = color.withOpacity(0.3)
+      ..color = color.withValues(alpha: 0.3)
       ..style = PaintingStyle.fill;
     canvas.drawCircle(
       Offset(size.width * 0.9, size.height * 0.85),
@@ -115,14 +118,16 @@ class _LoginScreenState extends State<LoginScreen> {
       final user = await _authService.signInWithGoogle();
       if (user == null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('サインインがキャンセルされました')),
+          const SnackBar(content: Text('サインインをキャンセルしました')),
         );
       }
       // サインイン成功時は authStateChanges により自動的にホーム画面に遷移
     } catch (e) {
+      debugPrint('サインインのエラー: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('サインインに失敗しました: $e')),
+          const SnackBar(
+              content: Text('サインインできませんでした。通信環境を確かめて、もう一度お試しください。')),
         );
       }
     } finally {
@@ -136,96 +141,58 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
     return Scaffold(
       body: Container(
-        decoration: BoxDecoration(
+        // アプリの顔にあたる見た目（ロゴとアプリアイコンが決まるまで）
+        decoration: const BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [
-              Color(0xFF2196F3), // Blue
-              Color(0xFF1976D2),
-              Color(0xFF1565C0),
-            ],
+            colors: AppTheme.brandGradientColors,
           ),
         ),
         child: SafeArea(
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32.0),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxl),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   // 軌跡を模したアプリアイコン
                   CustomPaint(
                     size: const Size(120, 120),
-                    painter: _TrajectoryIconPainter(color: Colors.white),
+                    painter: _TrajectoryIconPainter(color: AppTheme.onBrand),
                   ),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: AppSpacing.xxl),
                   // アプリ名
-                  const Text(
+                  Text(
                     'GPStroke',
-                    style: TextStyle(
-                      fontSize: 36,
+                    style: textTheme.displaySmall?.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                      color: AppTheme.onBrand,
                       letterSpacing: 2.0,
                     ),
                   ),
-                  const SizedBox(height: 60),
+                  const SizedBox(height: AppSpacing.xxl * 2),
                   // Googleサインインボタン
                   _isLoading
-                      ? const CircularProgressIndicator(
-                          color: Colors.white,
+                      ? const CircularProgressIndicator.adaptive(
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(AppTheme.onBrand),
                         )
                       : SizedBox(
                           width: double.infinity,
-                          height: 54,
-                          child: ElevatedButton(
+                          child: GoogleSignInButton(
                             onPressed: _handleGoogleSignIn,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: Colors.black87,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              elevation: 4,
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Image.network(
-                                  'https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg',
-                                  height: 24,
-                                  width: 24,
-                                  errorBuilder: (context, error, stackTrace) {
-                                    return const Icon(
-                                      Icons.g_mobiledata,
-                                      size: 28,
-                                      color: Colors.red,
-                                    );
-                                  },
-                                ),
-                                const SizedBox(width: 12),
-                                const Text(
-                                  'Googleアカウントでログイン',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
                           ),
                         ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: AppSpacing.xl),
                   Text(
                     'ログインすると軌跡や作品がアカウントに保存されます',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.white.withOpacity(0.6),
-                    ),
+                    style:
+                        textTheme.bodySmall?.copyWith(color: AppTheme.onBrand),
                   ),
                 ],
               ),

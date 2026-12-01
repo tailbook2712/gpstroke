@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'theme/app_spacing.dart';
+import 'theme/app_theme.dart';
+
 const _kOnboardingShownKey = 'onboarding_shown';
 
 Future<bool> hasShownOnboarding() async {
@@ -122,8 +125,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   void _goToNext() {
     if (!_isLastPage) {
       _controller.nextPage(
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeInOut,
+        duration: Durations.medium2,
+        curve: Easing.standard,
       );
     } else {
       _finish();
@@ -143,25 +146,21 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(
         title: const Text('GPStrokeの使い方'),
-        centerTitle: true,
-        backgroundColor: Colors.white,
-        foregroundColor: Colors.black87,
-        elevation: 0,
         actions: [
           if (_slides[_currentPage].showSkip)
             TextButton(
               onPressed: _finish,
-              child: const Text(
-                'スキップ',
-                style: TextStyle(color: Colors.grey, fontSize: 15),
-              ),
+              style: TextButton.styleFrom(
+                  foregroundColor: colorScheme.onSurfaceVariant),
+              child: const Text('スキップ'),
             ),
         ],
       ),
-      backgroundColor: Colors.white,
       body: Column(
         children: [
           Expanded(
@@ -177,31 +176,22 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             ),
           ),
           _PageIndicator(count: _slides.length, current: _currentPage),
-          const SizedBox(height: 16),
+          const SizedBox(height: AppSpacing.lg),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 32),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxl),
             child: SizedBox(
               width: double.infinity,
-              height: 52,
-              child: ElevatedButton(
+              child: FilledButton(
                 onPressed: _goToNext,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF2196F3),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  elevation: 0,
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52),
+                  textStyle: textTheme.titleMedium,
                 ),
-                child: Text(
-                  _isLastPage ? 'はじめる' : '次へ',
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w600),
-                ),
+                child: Text(_isLastPage ? 'はじめる' : '次へ'),
               ),
             ),
           ),
-          const SizedBox(height: 40),
+          const SizedBox(height: AppSpacing.xxl + AppSpacing.sm),
         ],
       ),
     );
@@ -215,8 +205,10 @@ class _SlidePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
@@ -225,7 +217,7 @@ class _SlidePage extends StatelessWidget {
           ] else ...[
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 16),
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
                 child: Image.asset(
                   data.imagePath!,
                   fit: BoxFit.contain,
@@ -233,22 +225,20 @@ class _SlidePage extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 32),
+          const SizedBox(height: AppSpacing.xxl),
           Text(
             data.title,
-            style: const TextStyle(
-              fontSize: 24,
+            style: textTheme.headlineSmall?.copyWith(
               fontWeight: FontWeight.bold,
-              color: Colors.black87,
+              color: colorScheme.onSurface,
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: AppSpacing.lg),
           Text(
             data.description,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 15,
-              color: Colors.black54,
+            style: textTheme.bodyLarge?.copyWith(
+              color: colorScheme.onSurfaceVariant,
               height: 1.6,
             ),
           ),
@@ -264,27 +254,25 @@ class _AppIconWidget extends StatelessWidget {
     return Container(
       width: 140,
       height: 140,
+      // アプリの顔にあたる見た目（ロゴとアプリアイコンが決まるまで）
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            Color(0xFF2196F3),
-            Color(0xFF1976D2),
-            Color(0xFF1565C0),
-          ],
+          colors: AppTheme.brandGradientColors,
         ),
+        // アプリアイコンの角の丸み（ロゴとアプリアイコンが決まるまでの仮）
         borderRadius: BorderRadius.circular(32),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF2196F3).withValues(alpha: 0.35),
+            color: AppTheme.seed.withValues(alpha: 0.35),
             blurRadius: 20,
             offset: const Offset(0, 8),
           ),
         ],
       ),
       child: const CustomPaint(
-        painter: _TrajectoryIconPainter(color: Colors.white),
+        painter: _TrajectoryIconPainter(color: AppTheme.onBrand),
       ),
     );
   }
@@ -298,20 +286,20 @@ class _PageIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: List.generate(count, (index) {
         final isActive = index == current;
         return AnimatedContainer(
-          duration: const Duration(milliseconds: 250),
-          margin: const EdgeInsets.symmetric(horizontal: 4),
+          duration: Durations.medium1,
+          margin: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
           width: isActive ? 20 : 8,
           height: 8,
           decoration: BoxDecoration(
-            color: isActive
-                ? const Color(0xFF2196F3)
-                : const Color(0xFFBBDEFB),
-            borderRadius: BorderRadius.circular(4),
+            color:
+                isActive ? colorScheme.primary : colorScheme.primaryContainer,
+            borderRadius: BorderRadius.circular(AppRadius.extraSmall),
           ),
         );
       }),

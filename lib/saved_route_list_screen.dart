@@ -3,12 +3,18 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:intl/intl.dart';
 import 'database_helper.dart';
 import 'route_generation_screen.dart';
+import 'theme/app_spacing.dart';
+import 'widgets/adaptive_dialog_action.dart';
 
 /// ルート提案で保存したルートの一覧
 ///
-/// 選択すると {'routePath': List<LatLng>, 'metadata': Map} を返して閉じる
+/// 選択すると {'routePath': List<LatLng>, 'metadata': Map} を返して閉じる。
+/// ルートが無いときに「作品の制作でルートを作る」を押すと、[openCreationResult] を返して閉じる
 class SavedRouteListScreen extends StatefulWidget {
   const SavedRouteListScreen({super.key});
+
+  /// 作品の制作でルートを作るために閉じたときの結果
+  static const String openCreationResult = 'openCreation';
 
   @override
   State<SavedRouteListScreen> createState() => _SavedRouteListScreenState();
@@ -30,10 +36,11 @@ class _SavedRouteListScreenState extends State<SavedRouteListScreen> {
       if (!mounted) return;
       setState(() => _routes = routes);
     } catch (e) {
+      debugPrint('ルートの読み込みエラー: $e');
       if (!mounted) return;
       setState(() => _routes = []);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('ルートの読み込みに失敗しました: $e')),
+        const SnackBar(content: Text('ルートを読み込めませんでした。もう一度お試しください。')),
       );
     }
   }
@@ -60,6 +67,31 @@ class _SavedRouteListScreenState extends State<SavedRouteListScreen> {
     });
   }
 
+  /// 削除する前に確かめる（削除したルートは元に戻せないため）
+  Future<bool> _confirmDelete(Map<String, dynamic> route) async {
+    final confirmed = await showAdaptiveDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog.adaptive(
+        title: Text('「${route[DatabaseHelper.columnRouteName]}」を削除しますか？'),
+        content: const Text('削除したルートは元に戻せません。'),
+        actions: [
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: 'キャンセル',
+            onPressed: () => Navigator.pop(dialogContext, false),
+          ),
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '削除',
+            isDestructive: true,
+            onPressed: () => Navigator.pop(dialogContext, true),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   Future<void> _deleteRoute(Map<String, dynamic> route) async {
     final id = route[DatabaseHelper.columnRouteId] as int;
     setState(() => _routes!.remove(route));
@@ -76,7 +108,7 @@ class _SavedRouteListScreenState extends State<SavedRouteListScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('保存したルート')),
       body: _routes == null
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: CircularProgressIndicator.adaptive())
           : _routes!.isEmpty
               ? _buildEmptyState()
               : ListView.separated(
@@ -89,23 +121,32 @@ class _SavedRouteListScreenState extends State<SavedRouteListScreen> {
   }
 
   Widget _buildEmptyState() {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(32),
+        padding: const EdgeInsets.all(AppSpacing.xxl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.route, size: 64, color: Colors.grey[400]),
-            const SizedBox(height: 16),
-            const Text(
-              '保存したルートはまだありません',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
+            Icon(Icons.route_rounded,
+                size: 64, color: colorScheme.onSurfaceVariant),
+            const SizedBox(height: AppSpacing.lg),
+            Text('保存したルートはまだありません', style: textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.sm),
             Text(
               '作品の制作画面のルート提案ボタンから\nキャンバスに形を描くとルートを作成・保存できます',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.grey[600]),
+              style: textTheme.bodyMedium
+                  ?.copyWith(color: colorScheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: AppSpacing.xl),
+            // 次の操作（定義書の「空の状態」）
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(
+                  context, SavedRouteListScreen.openCreationResult),
+              icon: const Icon(Icons.brush_rounded),
+              label: const Text('作品の制作でルートを作る'),
             ),
           ],
         ),
@@ -119,23 +160,25 @@ class _SavedRouteListScreenState extends State<SavedRouteListScreen> {
     final createdAt =
         DateTime.tryParse(route[DatabaseHelper.columnRouteCreatedAt] as String);
 
+    final colorScheme = Theme.of(context).colorScheme;
     return Dismissible(
       key: ValueKey(route[DatabaseHelper.columnRouteId]),
       direction: DismissDirection.endToStart,
       background: Container(
-        color: Colors.red,
+        color: colorScheme.error,
         alignment: Alignment.centerRight,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: const Icon(Icons.delete, color: Colors.white),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
+        child: Icon(Icons.delete_rounded, color: colorScheme.onError),
       ),
+      confirmDismiss: (_) => _confirmDelete(route),
       onDismissed: (_) => _deleteRoute(route),
       child: ListTile(
         leading: Container(
           width: 56,
           height: 56,
           decoration: BoxDecoration(
-            color: Colors.grey[100],
-            borderRadius: BorderRadius.circular(8),
+            color: colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(AppRadius.small),
           ),
           child: CustomPaint(
             painter: RoutePreviewPainter(route: _toLatLngs(route)),
@@ -146,7 +189,7 @@ class _SavedRouteListScreenState extends State<SavedRouteListScreen> {
           '${distanceKm.toStringAsFixed(2)} km'
           '${createdAt != null ? '  ・  ${DateFormat('yyyy/MM/dd HH:mm').format(createdAt)}' : ''}',
         ),
-        trailing: const Icon(Icons.chevron_right),
+        trailing: const Icon(Icons.chevron_right_rounded),
         onTap: () => _selectRoute(route),
       ),
     );

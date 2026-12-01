@@ -4,10 +4,15 @@ import 'package:walk_tracker_app/home_shell.dart';
 
 /// 記録のタブの代わり（作られた回数と、受け取ったルートを出す）
 class _FakeRecordTab extends StatefulWidget {
-  const _FakeRecordTab({required this.isActive, required this.suggestedRoute});
+  const _FakeRecordTab({
+    required this.isActive,
+    required this.suggestedRoute,
+    required this.actions,
+  });
 
   final bool isActive;
   final ValueNotifier<Map<String, dynamic>?> suggestedRoute;
+  final HomeShellActions actions;
 
   static int created = 0;
 
@@ -39,8 +44,15 @@ class _FakeRecordTabState extends State<_FakeRecordTab> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      Text('記録 active=${widget.isActive} route=$_routeName');
+  Widget build(BuildContext context) => Column(
+        children: [
+          Text('記録 active=${widget.isActive} route=$_routeName'),
+          TextButton(
+            onPressed: () => widget.actions.openTab(HomeTab.create),
+            child: const Text('作品の制作へ'),
+          ),
+        ],
+      );
 }
 
 /// 記録以外のタブの代わり（作られた回数を数え、キャンバスと「このルートで歩く」を試せる）
@@ -84,8 +96,8 @@ Future<void> _pumpShell(WidgetTester tester) async {
   _FakeTab.created.clear();
   await tester.pumpWidget(MaterialApp(
     home: HomeShell(
-      recordTabBuilder: (isActive, suggestedRoute) =>
-          _FakeRecordTab(isActive: isActive, suggestedRoute: suggestedRoute),
+      recordTabBuilder: (isActive, suggestedRoute, actions) => _FakeRecordTab(
+          isActive: isActive, suggestedRoute: suggestedRoute, actions: actions),
       tabBuilder: (tab, actions) => _FakeTab(tab, actions),
     ),
   ));
@@ -171,5 +183,16 @@ void main() {
     // キャンバスの「戻る」はキャンバスの側で扱うため、タブは変わらない
     expect(find.text('タブ create'), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
+  });
+
+  testWidgets('記録のタブから、作品の制作のタブに移れる（ルートを作りに行くとき）',
+      (tester) async {
+    await _pumpShell(tester);
+
+    await tester.tap(find.text('作品の制作へ'));
+    await tester.pumpAndSettle();
+    expect(find.text('タブ create'), findsOneWidget);
+    expect(find.text('記録 active=false route=null', skipOffstage: false),
+        findsOneWidget);
   });
 }

@@ -16,10 +16,16 @@ import 'trajectory.dart';
 import 'trajectory_store.dart';
 import 'package:pedometer/pedometer.dart';
 
+import 'theme/app_colors.dart';
+import 'theme/app_spacing.dart';
+import 'utils/display_format.dart';
 import 'utils/runtime_permissions.dart';
 import 'utils/step_estimation.dart';
 import 'utils/trajectory_filter.dart';
 import 'utils/utils.dart';
+import 'widgets/adaptive_dialog_action.dart';
+import 'widgets/recording_stats.dart';
+import 'widgets/sliding_segmented_control.dart';
 
 /// 画面遷移を監視する RouteObserver（MaterialApp.navigatorObservers に登録する）
 final RouteObserver<ModalRoute<void>> appRouteObserver =
@@ -46,12 +52,16 @@ class WalkingTrackerScreen extends StatefulWidget {
   /// （{'routePath': List<LatLng>, 'metadata': Map}。受け取ったら null に戻す）
   final ValueNotifier<Map<String, dynamic>?>? suggestedRoute;
 
+  /// 作品の制作のタブに移る（保存したルートが無いときに、ルートを作りに行くため）
+  final VoidCallback? onOpenCreation;
+
   const WalkingTrackerScreen({
     Key? key,
     this.initialRoutePath,
     this.initialRouteMetadata,
     this.isActive = true,
     this.suggestedRoute,
+    this.onOpenCreation,
   }) : super(key: key);
 
   @override
@@ -81,6 +91,11 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   int? _initialStepCount; // 記録開始時の初期歩数（最初の歩数イベントで設定）
   // 歩数を距離と身長から推定しているか（歩数計を使えない・許可されていないとき）
   bool _stepsEstimated = false;
+  // 記録を始めた時刻（経過時間を出すため）と、経過時間の表示を毎秒更新するタイマー
+  DateTime? _recordingStartedAt;
+  Timer? _elapsedTimer;
+  // アプリが前面にあるか（裏にある間は、経過時間の表示を更新しない）
+  bool _isAppInForeground = true;
   double _userHeightCm = defaultUserHeightCm; // 歩数の推定に使う身長
   int _lastNotificationStepCount = 0; // 最後にロック画面通知を更新した時の歩数
   double _lastNotificationDistance = 0.0; // 最後にロック画面通知を更新した時の距離(km)
@@ -193,6 +208,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isAppInForeground = state == AppLifecycleState.resumed;
     // バックグラウンドへ移る際は記録バッファを確実に永続化しておく
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
@@ -230,6 +246,23 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
       _initializeLocationServices();
     }
 
+    // コーチマークは画面を暗く覆い、その上に文字を出す（テーマの inverse の色の組）
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    Widget coachMarkText(String title, String body) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(title,
+                style: textTheme.titleLarge
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+            const SizedBox(height: AppSpacing.sm),
+            Text(body,
+                style: textTheme.bodyMedium
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+          ],
+        );
+
     final targets = [
       TargetFocus(
         identify: 'record_button',
@@ -241,20 +274,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
         contents: [
           TargetContent(
             align: ContentAlign.top,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Text('記録開始',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 8),
-                Text('ボタンを押して軌跡の記録を開始しよう',
-                    style: TextStyle(color: Colors.white, fontSize: 14)),
-              ],
-            ),
+            child: coachMarkText('記録を開始', 'ボタンを押して軌跡の記録を開始しよう'),
           ),
         ],
       ),
@@ -268,21 +288,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
         contents: [
           TargetContent(
             align: ContentAlign.top,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Text('記録モード',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 8),
-                Text(
-                    'フリーモードは自由に歩いて軌跡を記録、\nルートモードはルートに沿って記録します',
-                    style: TextStyle(color: Colors.white, fontSize: 14)),
-              ],
-            ),
+            child: coachMarkText('記録モード',
+                'フリーモードは自由に歩いて軌跡を記録、\nルートモードはルートに沿って記録します'),
           ),
         ],
       ),
@@ -290,7 +297,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
 
     TutorialCoachMark(
       targets: targets,
-      colorShadow: Colors.black,
+      colorShadow: colorScheme.inverseSurface,
       textSkip: 'スキップ',
       paddingFocus: 10,
       opacityShadow: 0.8,
@@ -374,7 +381,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     if (!_hasLocationPermission) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('位置情報の利用が許可されていないため記録できません')),
+        const SnackBar(
+            content: Text('位置情報の利用が許可されていないため、記録できません。設定アプリで許可してください。')),
       );
       return;
     }
@@ -407,8 +415,14 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
       _lastNotificationStepCount = 0;
       _lastNotificationDistance = 0.0;
       _segments = [];
+      _recordingStartedAt = DateTime.now();
     });
     _pointFilter = TrajectoryPointFilter();
+    // 経過時間の表示は、画面が見えている間だけ毎秒更新する
+    _elapsedTimer?.cancel();
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _isScreenVisible && _isAppInForeground) setState(() {});
+    });
 
     // Android: 記録中のみフォアグラウンドサービス（ロック画面通知）を起動する
     if (Platform.isAndroid) {
@@ -468,10 +482,10 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     if (!mounted) return false;
     final permissionName =
         Platform.isIOS ? '「モーションとフィットネス」' : '「身体活動」';
-    final choice = await showDialog<String>(
+    final choice = await showAdaptiveDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('歩数を数えられません'),
+      builder: (dialogContext) => AlertDialog.adaptive(
+        title: const Text('歩数を数えずに記録しますか？'),
         content: Text(
           '歩数を数えるための$permissionNameが許可されていません。'
           '設定アプリで許可すると、歩数計で数えた歩数を記録できます。\n'
@@ -479,13 +493,16 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
           '（身長はインポート画面で変えられます）。',
         ),
         actions: [
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '設定を開く',
             onPressed: () => Navigator.pop(dialogContext, 'settings'),
-            child: const Text('設定を開く'),
           ),
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: 'このまま記録',
+            isDefault: true,
             onPressed: () => Navigator.pop(dialogContext, 'record'),
-            child: const Text('このまま記録'),
           ),
         ],
       ),
@@ -502,6 +519,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
 
   /// 位置情報・歩数・バックグラウンド実行をすべて停止する
   Future<void> _stopLocationAndSensors() async {
+    _elapsedTimer?.cancel();
+    _elapsedTimer = null;
     await _positionStream?.cancel();
     _positionStream = null;
     await _stepStream?.cancel();
@@ -760,22 +779,26 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     if (buffer.isEmpty) return;
     if (!mounted || _isRecording) return;
 
-    final shouldRecover = await showDialog<bool>(
+    final shouldRecover = await showAdaptiveDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('未保存の記録があります'),
+      builder: (dialogContext) => AlertDialog.adaptive(
+        title: const Text('前回の記録を復元しますか？'),
         content: Text(
-          '前回の記録中にアプリが終了した可能性があります。\n'
-          '記録を復元して保存しますか？（${buffer.length} ポイント）',
+          '前回の記録中に、アプリが終了した可能性があります（${buffer.length} ポイント）。\n'
+          '復元すると、軌跡として保存します。',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('破棄'),
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '破棄',
+            isDestructive: true,
+            onPressed: () => Navigator.pop(dialogContext, false),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('復元して保存'),
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '復元して保存',
+            isDefault: true,
+            onPressed: () => Navigator.pop(dialogContext, true),
           ),
         ],
       ),
@@ -804,11 +827,17 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
 
     if (result is Map<String, dynamic> && result['routePath'] != null) {
       _applySuggestedRoute(result);
-    } else if (_suggestedRoutePath == null || _suggestedRoutePath!.isEmpty) {
+      return;
+    }
+    if (_suggestedRoutePath == null || _suggestedRoutePath!.isEmpty) {
       // ルート未設定のまま戻った場合はフリーモードに戻す
       setState(() {
         _recordingMode = RecordingMode.freeMode;
       });
+    }
+    // 保存したルートが無く、作品の制作でルートを作ることにした
+    if (result == SavedRouteListScreen.openCreationResult) {
+      widget.onOpenCreation?.call();
     }
   }
 
@@ -844,9 +873,9 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'ルートが設定されました'
-          '${name != null ? ': $name' : ''}'
-          '${distance != null ? ' (${(distance / 1000).toStringAsFixed(2)}km)' : ''}',
+          'ルートを設定しました'
+          '${name != null ? '：$name' : ''}'
+          '${distance != null ? '（${formatDistanceKm(distance / 1000)}）' : ''}',
         ),
       ),
     );
@@ -864,7 +893,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
           points: _segments[i]
               .map((pos) => LatLng(pos.latitude, pos.longitude))
               .toList(),
-          color: Colors.blue,
+          color: context.appColors.strokeNormal,
           width: 5,
         ),
       );
@@ -878,7 +907,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
         Polyline(
           polylineId: PolylineId("suggested_route"),
           points: _suggestedRoutePath!,
-          color: Colors.green,
+          color: context.appColors.suggestedRoute,
           width: 4,
           geodesic: true,
         ),
@@ -898,48 +927,49 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     super.dispose();
   }
 
+  // 画面の下のパネルの位置。Google の地図のロゴ（隠してはいけない）が見えるよう、
+  // 地図の下端から離す
+  static const double _mapLogoClearance = 60;
+
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final appColors = context.appColors;
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Text('軌跡の記録', style: TextStyle(fontSize: 20)),
-            SizedBox(height: 4),
-            Text(
-              '$_stepsLabel: $_stepCount 歩  距離: ${_totalDistance.toStringAsFixed(2)}km',
-              style: TextStyle(fontSize: 14),
-            ),
-          ],
-        ),
+        title: const Text('軌跡の記録'),
         actions: [
           // ユーザーアイコン（ログアウトメニュー）
           PopupMenuButton<String>(
+            tooltip: 'アカウント',
             icon: CircleAvatar(
               radius: 16,
               backgroundImage: _authService.currentUser?.photoURL != null
                   ? NetworkImage(_authService.currentUser!.photoURL!)
                   : null,
               child: _authService.currentUser?.photoURL == null
-                  ? Icon(Icons.person, size: 20)
+                  ? const Icon(Icons.person_rounded, size: 20)
                   : null,
             ),
             onSelected: (value) async {
               if (value == 'logout') {
-                final confirm = await showDialog<bool>(
+                final confirm = await showAdaptiveDialog<bool>(
                   context: context,
-                  builder: (context) => AlertDialog(
-                    title: Text('ログアウト'),
-                    content: Text('ログアウトしますか？'),
+                  builder: (dialogContext) => AlertDialog.adaptive(
+                    title: const Text('ログアウトしますか？'),
+                    content: const Text('ログイン画面に戻ります。'),
                     actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, false),
-                        child: Text('キャンセル'),
+                      adaptiveDialogAction(
+                        context: dialogContext,
+                        label: 'キャンセル',
+                        onPressed: () => Navigator.pop(dialogContext, false),
                       ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, true),
-                        child: Text('ログアウト'),
+                      adaptiveDialogAction(
+                        context: dialogContext,
+                        label: 'ログアウト',
+                        isDefault: true,
+                        onPressed: () => Navigator.pop(dialogContext, true),
                       ),
                     ],
                   ),
@@ -957,24 +987,25 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
                   children: [
                     Text(
                       _authService.currentUser?.displayName ?? 'ユーザー',
-                      style: TextStyle(
-                          fontWeight: FontWeight.bold, color: Colors.black),
+                      style: textTheme.titleSmall
+                          ?.copyWith(color: colorScheme.onSurface),
                     ),
                     Text(
                       _authService.currentUser?.email ?? '',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                      style: textTheme.bodySmall
+                          ?.copyWith(color: colorScheme.onSurfaceVariant),
                     ),
                   ],
                 ),
               ),
-              PopupMenuDivider(),
-              PopupMenuItem(
+              const PopupMenuDivider(),
+              const PopupMenuItem(
                 value: 'logout',
                 child: Row(
                   children: [
-                    Icon(Icons.logout, color: Colors.red),
-                    SizedBox(width: 8),
-                    Text('ログアウト', style: TextStyle(color: Colors.red)),
+                    Icon(Icons.logout_rounded),
+                    SizedBox(width: AppSpacing.sm),
+                    Text('ログアウト'),
                   ],
                 ),
               ),
@@ -1001,23 +1032,26 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
           // 高速移動（自動車等）を検知して記録を一時停止している旨の表示
           if (_isRecording && _isSpeedSuspended)
             Positioned(
-              top: 12,
-              left: 16,
-              right: 16,
+              top: AppSpacing.md,
+              left: AppSpacing.lg,
+              right: AppSpacing.lg,
               child: Material(
-                color: Colors.orange[700],
-                borderRadius: BorderRadius.circular(12),
-                elevation: 2,
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                color: appColors.warningContainer,
+                borderRadius: BorderRadius.circular(AppRadius.medium),
+                elevation: 3,
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
                   child: Row(
                     children: [
-                      Icon(Icons.directions_car, color: Colors.white),
-                      SizedBox(width: 8),
+                      Icon(Icons.directions_car_rounded,
+                          color: appColors.onWarningContainer),
+                      const SizedBox(width: AppSpacing.sm),
                       Expanded(
                         child: Text(
-                          '高速移動を検知したため記録を一時停止中です。\n歩き始めてしばらくすると自動で再開します',
-                          style: TextStyle(color: Colors.white, fontSize: 13),
+                          '高速移動を検知したため、記録を一時停止しています。\n'
+                          '歩き始めてしばらくすると、自動で再開します。',
+                          style: textTheme.bodyMedium?.copyWith(
+                              color: appColors.onWarningContainer),
                         ),
                       ),
                     ],
@@ -1025,171 +1059,111 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
                 ),
               ),
             ),
-          // モード選択パネルとボタン（画面の下）
+          // 記録中の距離・歩数・経過時間、モードの切り替え、記録ボタン（画面の下）
           Positioned(
-            bottom: 60,
-            left: 16,
-            right: 16,
+            bottom: _mapLogoClearance,
+            left: AppSpacing.lg,
+            right: AppSpacing.lg,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // モード切り替えトグル
-                Container(
-                  key: _modeToggleKey,
-                  decoration: BoxDecoration(
-                    color: Colors.grey[200],
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  padding: const EdgeInsets.all(4),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // フリーモード
-                      GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _recordingMode = RecordingMode.freeMode;
-                          });
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: _recordingMode == RecordingMode.freeMode
-                                ? Colors.blue[700]
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.location_on,
-                                size: 18,
-                                color: _recordingMode == RecordingMode.freeMode
-                                    ? Colors.white
-                                    : Colors.grey[600],
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'フリー',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                  color:
-                                      _recordingMode == RecordingMode.freeMode
-                                          ? Colors.white
-                                          : Colors.grey[600],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      // ルート追従モード
-                      GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _recordingMode = RecordingMode.routeFollowMode;
-                          });
-                          // 記録中でなければ保存したルートから選ぶ
-                          if (!_isRecording) {
-                            _navigateToSavedRouteList();
-                          }
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: _recordingMode ==
-                                    RecordingMode.routeFollowMode
-                                ? Colors.orange[700]
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.route,
-                                size: 18,
-                                color: _recordingMode ==
-                                        RecordingMode.routeFollowMode
-                                    ? Colors.white
-                                    : Colors.grey[600],
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'ルート',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                  color: _recordingMode ==
-                                          RecordingMode.routeFollowMode
-                                      ? Colors.white
-                                      : Colors.grey[600],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                // アクションボタン
+                // 記録中はモードを変えないので、切り替えのあった場所に距離・歩数・時間を出す
+                // （地図を隠す面積を、記録前と同じくらいに抑える）
+                if (_isRecording)
+                  RecordingStats(
+                    distanceKm: _totalDistance,
+                    steps: _stepCount,
+                    stepsLabel: _stepsLabel,
+                    elapsed: _recordingStartedAt == null
+                        ? Duration.zero
+                        : DateTime.now().difference(_recordingStartedAt!),
+                    width: _modeSwitchWidth,
+                  )
+                else
+                  _buildModeSwitch(),
+                const SizedBox(height: AppSpacing.md),
+                // 記録ボタンも、モードの切り替えと同じ幅にそろえる
                 SizedBox(
                   key: _recordButtonKey,
-                  width: 200,
-                  child: ElevatedButton.icon(
-                    onPressed: _isRecording
-                        ? _stopRecording
-                        : (_recordingMode == RecordingMode.routeFollowMode &&
-                                (_suggestedRoutePath == null ||
-                                    _suggestedRoutePath!.isEmpty))
-                            ? _navigateToSavedRouteList
-                            : _startRecording,
-                    icon: Icon(
-                      _isRecording
-                          ? Icons.stop_rounded
-                          : (_recordingMode == RecordingMode.routeFollowMode &&
-                                  (_suggestedRoutePath == null ||
-                                      _suggestedRoutePath!.isEmpty))
-                              ? Icons.list
-                              : Icons.play_arrow_rounded,
-                    ),
-                    label: Text(
-                      _isRecording
-                          ? '記録停止'
-                          : (_recordingMode == RecordingMode.routeFollowMode &&
-                                  (_suggestedRoutePath == null ||
-                                      _suggestedRoutePath!.isEmpty))
-                              ? 'ルートを選択'
-                              : '記録開始',
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _isRecording
-                          ? Colors.red[600]
-                          : (_recordingMode == RecordingMode.routeFollowMode &&
-                                  (_suggestedRoutePath == null ||
-                                      _suggestedRoutePath!.isEmpty))
-                              ? Colors.orange[700]
-                              : Colors.blue[700],
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
+                  width: _modeSwitchWidth,
+                  child: _buildRecordButton(context),
                 ),
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+
+  // モードの切り替えの、選択肢 1 つの幅と全体の幅（記録中の表示も同じ幅にする）
+  static const double _modeSegmentWidth = 112;
+  static const double _modeSwitchWidth = _modeSegmentWidth * 2 + AppSpacing.xs * 2;
+
+  /// 記録モード（フリー・ルート）の切り替え
+  ///
+  /// 選択中の背景がスライドして移り、指でスライドしても切り替えられる。
+  /// 選択中の「ルート」をもう一度押すと、保存したルートを選び直せる
+  Widget _buildModeSwitch() {
+    return SlidingSegmentedControl<RecordingMode>(
+      key: _modeToggleKey,
+      segmentWidth: _modeSegmentWidth,
+      segments: const [
+        SlidingSegment(
+          value: RecordingMode.freeMode,
+          label: 'フリー',
+          icon: Icons.location_on_rounded,
+        ),
+        SlidingSegment(
+          value: RecordingMode.routeFollowMode,
+          label: 'ルート',
+          icon: Icons.route_rounded,
+        ),
+      ],
+      selected: _recordingMode,
+      onSelected: (mode) {
+        setState(() => _recordingMode = mode);
+        // 記録中でなければ、保存したルートから選ぶ（選び直すときも）
+        if (mode == RecordingMode.routeFollowMode && !_isRecording) {
+          _navigateToSavedRouteList();
+        }
+      },
+    );
+  }
+
+  /// 記録ボタン（その画面の主な操作。記録中は止めるボタンにする）
+  Widget _buildRecordButton(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    // 幅は外側の SizedBox（モードの切り替えと同じ幅）に合わせる
+    const size = Size.fromHeight(48);
+    if (_isRecording) {
+      // 記録中であることが一目で分かるよう、止めるボタンは error の赤にする
+      return FilledButton.icon(
+        onPressed: _stopRecording,
+        icon: const Icon(Icons.stop_rounded),
+        label: const Text('記録を停止'),
+        style: FilledButton.styleFrom(
+          backgroundColor: colorScheme.error,
+          foregroundColor: colorScheme.onError,
+          minimumSize: size,
+        ),
+      );
+    }
+    final needsRoute = _recordingMode == RecordingMode.routeFollowMode &&
+        (_suggestedRoutePath == null || _suggestedRoutePath!.isEmpty);
+    if (needsRoute) {
+      return FilledButton.tonalIcon(
+        onPressed: _navigateToSavedRouteList,
+        icon: const Icon(Icons.list_rounded),
+        label: const Text('ルートを選択'),
+        style: FilledButton.styleFrom(minimumSize: size),
+      );
+    }
+    return FilledButton.icon(
+      onPressed: _startRecording,
+      icon: const Icon(Icons.play_arrow_rounded),
+      label: const Text('記録を開始'),
+      style: FilledButton.styleFrom(minimumSize: size),
     );
   }
 
