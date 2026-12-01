@@ -881,6 +881,31 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     );
   }
 
+  /// アカウントのメニューの先頭に出す、名前とメールアドレス
+  ///
+  /// メールアドレスで登録した人には名前が無いため、そのときはメールアドレスだけを出す
+  Widget _buildAccountSummary(TextTheme textTheme, ColorScheme colorScheme) {
+    final user = _authService.currentUser;
+    final name = user?.displayName;
+    final email = user?.email;
+    final hasName = name != null && name.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          hasName ? name : (email ?? 'ユーザー'),
+          style: textTheme.titleSmall?.copyWith(color: colorScheme.onSurface),
+        ),
+        if (hasName && email != null)
+          Text(
+            email,
+            style: textTheme.bodySmall
+                ?.copyWith(color: colorScheme.onSurfaceVariant),
+          ),
+      ],
+    );
+  }
+
   /// Polylineを構築（モードに応じて表示内容を分岐）
   Set<Polyline> _buildPolylines() {
     Set<Polyline> polylines = {};
@@ -982,21 +1007,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
             itemBuilder: (context) => [
               PopupMenuItem(
                 enabled: false,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _authService.currentUser?.displayName ?? 'ユーザー',
-                      style: textTheme.titleSmall
-                          ?.copyWith(color: colorScheme.onSurface),
-                    ),
-                    Text(
-                      _authService.currentUser?.email ?? '',
-                      style: textTheme.bodySmall
-                          ?.copyWith(color: colorScheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
+                child: _buildAccountSummary(textTheme, colorScheme),
               ),
               const PopupMenuDivider(),
               const PopupMenuItem(
