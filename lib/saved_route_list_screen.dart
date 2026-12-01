@@ -3,6 +3,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:intl/intl.dart';
 import 'database_helper.dart';
 import 'route_generation_screen.dart';
+import 'theme/app_colors.dart';
 import 'theme/app_spacing.dart';
 import 'widgets/adaptive_dialog_action.dart';
 
@@ -161,6 +162,7 @@ class _SavedRouteListScreenState extends State<SavedRouteListScreen> {
         DateTime.tryParse(route[DatabaseHelper.columnRouteCreatedAt] as String);
 
     final colorScheme = Theme.of(context).colorScheme;
+    final appColors = context.appColors;
     return Dismissible(
       key: ValueKey(route[DatabaseHelper.columnRouteId]),
       direction: DismissDirection.endToStart,
@@ -181,7 +183,13 @@ class _SavedRouteListScreenState extends State<SavedRouteListScreen> {
             borderRadius: BorderRadius.circular(AppRadius.small),
           ),
           child: CustomPaint(
-            painter: RoutePreviewPainter(route: _toLatLngs(route)),
+            // これから歩くルートは緑（歩いた軌跡の青と分ける）
+            painter: RoutePreviewPainter(
+              route: _toLatLngs(route),
+              color: appColors.suggestedRoute,
+              startColor: appColors.routeSketchStart,
+              endColor: appColors.routeSketchEnd,
+            ),
           ),
         ),
         title: Text(route[DatabaseHelper.columnRouteName] as String),

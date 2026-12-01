@@ -4,30 +4,36 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:intl/intl.dart';
 import 'canvas_scale_widgets.dart';
 import 'database_helper.dart';
-import 'draft_list_screen.dart';
 import 'route_service.dart';
+import 'theme/app_colors.dart';
+import 'theme/app_spacing.dart';
 import 'utils/canvas_scale.dart';
+import 'utils/display_format.dart';
+import 'widgets/size_reporter.dart';
 
 class RouteGenerationScreen extends StatefulWidget {
   final LatLng startingPoint;
   final LatLng destination;
   final List<LatLng> tracedPath;
-  final Map<String, dynamic>? initialCanvasData;
 
-  /// 作品プレビューでルートを最初に置く位置（キャンバスに対する 0.0〜1.0 の比率）
+  /// 作品の制作のキャンバス（作品プレビューに出す軌跡と、縮尺）
+  final Map<String, dynamic>? canvasData;
+
+  /// 作品プレビューでルートを置く位置（キャンバスに対する 0.0〜1.0 の比率）
   /// 作品キャンバス上でスケッチした位置をそのまま再現するために使う
-  final Offset? initialPreviewCenter;
+  final Offset? previewCenter;
 
-  RouteGenerationScreen({
+  const RouteGenerationScreen({
+    super.key,
     required this.startingPoint,
     required this.destination,
     required this.tracedPath,
-    this.initialCanvasData,
-    this.initialPreviewCenter,
+    this.canvasData,
+    this.previewCenter,
   });
 
   @override
-  _RouteGenerationScreenState createState() => _RouteGenerationScreenState();
+  State<RouteGenerationScreen> createState() => _RouteGenerationScreenState();
 }
 
 class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
@@ -51,32 +57,22 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
   // 作品キャンバスプレビュー表示フラグ
   bool _showPreview = false;
 
-  // プレビューに重ねる下書きキャンバスデータ
-  Map<String, dynamic>? _draftCanvasData;
-
-  // プレビューでのルート移動・回転用状態
-  final GlobalKey _previewKey = GlobalKey();
-  Offset? _routePreviewPosition; // null = キャンバス中央に初期化
-  double _routePreviewRotation = 0.0;
-  double _routePreviewLastRotation = 0.0;
-  double? _rotationStartAngle;
-  bool _isRotationHandleDragging = false;
-  bool _isRouteRotating = false;
+  /// 地図と作品プレビューに重ねる、下のパネルの高さ
+  /// ルートがパネルに隠れないよう、地図の余白とプレビューのキャンバスの高さに使う
+  double _bottomPanelHeight = 0;
 
   // ─── スケール（プレビューするキャンバスの縮尺に合わせる。この画面では変更できない） ───
   static const double _trajectorySize = 100.0;
-  double _scaleBarDistanceMeters = CanvasScale.defaultDistance;
+
+  /// 作品の制作のキャンバスの縮尺（プレビューで同じ縮尺にするため引き継ぐ）
+  double get _scaleBarDistanceMeters {
+    final scale = (widget.canvasData?['scaleBarDistance'] as num?)?.toDouble();
+    return scale != null && scale > 0 ? scale : CanvasScale.defaultDistance;
+  }
 
   @override
   void initState() {
     super.initState();
-    _draftCanvasData = widget.initialCanvasData;
-    // 作品キャンバスのスケールを引き継ぐ（プレビューで同じ縮尺になるように）
-    final initialScale =
-        (widget.initialCanvasData?['scaleBarDistance'] as num?)?.toDouble();
-    if (initialScale != null && initialScale > 0) {
-      _scaleBarDistanceMeters = initialScale;
-    }
     _generateRoute();
   }
 
@@ -93,24 +89,27 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
         _isLoading = false;
       });
       if (candidates.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('ルートを生成できませんでした')),
-        );
+        _showGenerationError();
         return;
       }
-      _selectCandidate(0);
       _fitCameraToRoute();
     } catch (e) {
       print('❌ ルート生成エラー: $e');
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
       });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('ルート生成に失敗しました: $e')),
-        );
-      }
+      _showGenerationError();
     }
+  }
+
+  /// ルートを作れなかったことを伝える（通信の失敗か、道に沿わせられない形のことが多い）
+  void _showGenerationError() {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('ルートを作れませんでした。通信環境を確かめるか、スケッチを描き直して、もう一度お試しください。'),
+      ),
+    );
   }
 
   // ─── スケールバー関連 ─────────────────────────────────────
@@ -140,20 +139,14 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
 
   /// 候補を選択する
   void _selectCandidate(int index) {
-    setState(() {
-      _selectedIndex = index;
-      // 回転した候補は、作品プレビューでスケッチと同じ向きに戻して表示する
-      // （地図上の反時計回り＝画面上で時計回りに戻す）
-      _routePreviewRotation =
-          _candidates[index].rotationDegrees * math.pi / 180.0;
-      _routePreviewLastRotation = _routePreviewRotation;
-    });
+    setState(() => _selectedIndex = index);
   }
 
   /// 全候補が収まるようにカメラを移動
-  void _fitCameraToRoute() {
+  Future<void> _fitCameraToRoute() async {
+    final controller = _mapController;
     final route = _candidates.expand((c) => c.route).toList();
-    if (_mapController == null || route.length < 2) return;
+    if (!mounted || controller == null || route.length < 2) return;
     final lats = route.map((p) => p.latitude);
     final lons = route.map((p) => p.longitude);
     final bounds = LatLngBounds(
@@ -161,7 +154,8 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
       northeast: LatLng(lats.reduce(math.max), lons.reduce(math.max)),
     );
     try {
-      _mapController!.animateCamera(CameraUpdate.newLatLngBounds(bounds, 60));
+      // 地図の余白（下のパネルの分）を除いた範囲に収める
+      await controller.animateCamera(CameraUpdate.newLatLngBounds(bounds, 60));
     } catch (e) {
       // 地図のレイアウト前だと失敗することがある（初期位置のまま表示）
       print('⚠️ カメラ移動に失敗: $e');
@@ -176,22 +170,22 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
   }
 
   void _startWalkingWithRoute() {
-    if (_generatedRoute == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('ルートが生成されていません')),
-      );
-      return;
-    }
+    final route = _generatedRoute;
+    // ボタンはルートがあるときだけ押せる
+    if (route == null) return;
 
     Navigator.pop(context, {
-      'routePath': _generatedRoute,
+      'routePath': route,
       'metadata': _buildRouteMetadata(),
     });
   }
 
   /// ルートに名前を付けて保存（軌跡の記録画面のルート選択から呼び出せる）
   Future<void> _saveRoute() async {
-    if (_generatedRoute == null) return;
+    final route = _generatedRoute;
+    if (route == null) return;
+    // 保存の途中で候補を切り替えても、保存した候補に印を付ける
+    final index = _selectedIndex;
 
     final controller = TextEditingController(
       text: 'ルート ${DateFormat('yyyy/MM/dd HH:mm').format(DateTime.now())}',
@@ -203,7 +197,7 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
         content: TextField(
           controller: controller,
           autofocus: true,
-          decoration: const InputDecoration(hintText: 'ルート名'),
+          decoration: const InputDecoration(labelText: 'ルート名'),
         ),
         actions: [
           TextButton(
@@ -224,152 +218,208 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
     try {
       await _dbHelper.insertSavedRoute(
         name: routeName,
-        distance: RouteService.calculatePathDistance(_generatedRoute!),
-        points: _generatedRoute!
+        distance: RouteService.calculatePathDistance(route),
+        points: route
             .map((p) => {'latitude': p.latitude, 'longitude': p.longitude})
             .toList(),
       );
       if (!mounted) return;
       setState(() {
-        _savedRouteNames[_selectedIndex] = routeName;
+        _savedRouteNames[index] = routeName;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('「$routeName」を保存しました')),
       );
     } catch (e) {
+      debugPrint('❌ ルートの保存に失敗: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('ルートの保存に失敗しました: $e')),
+        const SnackBar(content: Text('ルートを保存できませんでした。もう一度お試しください。')),
       );
     }
   }
 
-  /// 下部のパネル（候補の選択 + 保存・このルートで歩く）
-  Widget _buildActionButtons() {
+  /// 下のパネル（候補の選択 + 保存・このルートで歩く）
+  ///
+  /// 地図と作品プレビューの上に重ねる。高さを測り、ルートがパネルに隠れないようにする
+  Widget _buildBottomPanel() {
+    final colorScheme = Theme.of(context).colorScheme;
     final hasRoute = _generatedRoute != null;
+    final buttonStyle = FilledButton.styleFrom(
+      minimumSize: const Size.fromHeight(48),
+      // 2 つ並べると幅が狭いため、左右の余白を詰めて文字を 1 行に収める
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+      // 押せないときの塗りは標準だと半透明で、下の地図が透けて読みにくいため、
+      // 面の色に重ねた色（不透明）にする
+      disabledBackgroundColor: Color.alphaBlend(
+        colorScheme.onSurface.withValues(alpha: 0.12),
+        colorScheme.surface,
+      ),
+    );
+
     return Positioned(
-      bottom: 20,
-      left: 20,
-      right: 20,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (_candidates.length > 1) ...[
-            _buildCandidateSelector(),
-            const SizedBox(height: 10),
-          ],
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: hasRoute && !_isSaved ? _saveRoute : null,
-                  icon: Icon(_isSaved ? Icons.check : Icons.bookmark_add),
-                  label: Text(_isSaved ? '保存済み' : 'ルートを保存'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: Colors.blue,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    textStyle: const TextStyle(fontSize: 15),
-                  ),
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: SizeReporter(
+        onSizeChanged: (size) {
+          if (!mounted || size.height == _bottomPanelHeight) return;
+          setState(() => _bottomPanelHeight = size.height);
+        },
+        // ホームインジケーターの部分には置かない
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_candidates.length > 1) ...[
+                  _buildCandidateSelector(),
+                  const SizedBox(height: AppSpacing.sm),
+                ],
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: hasRoute && !_isSaved ? _saveRoute : null,
+                        icon: Icon(_isSaved
+                            ? Icons.check_rounded
+                            : Icons.bookmark_add_rounded),
+                        label: Text(_isSaved ? '保存済み' : 'ルートを保存'),
+                        style: buttonStyle,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: hasRoute ? _startWalkingWithRoute : null,
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: const Text('このルートで歩く'),
+                        style: buttonStyle,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: hasRoute ? _startWalkingWithRoute : null,
-                  icon: const Icon(Icons.play_arrow),
-                  label: const Text('このルートで歩く'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.blue,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    textStyle: const TextStyle(fontSize: 15),
-                  ),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
 
   /// ルート候補の切り替えカード（形の一致度が高い順）
   Widget _buildCandidateSelector() {
-    return Row(
-      children: [
-        for (int i = 0; i < _candidates.length; i++) ...[
-          if (i > 0) const SizedBox(width: 8),
-          Expanded(child: _buildCandidateCard(i)),
+    // 文字を大きくして 1 枚だけ折り返しても、カードの高さをそろえる
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (int i = 0; i < _candidates.length; i++) ...[
+            if (i > 0) const SizedBox(width: AppSpacing.sm),
+            Expanded(child: _buildCandidateCard(i)),
+          ],
         ],
-      ],
+      ),
     );
   }
 
   Widget _buildCandidateCard(int index) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final textTheme = theme.textTheme;
     final candidate = _candidates[index];
     final isSelected = index == _selectedIndex;
-    return GestureDetector(
-      onTap: () => _selectCandidate(index),
+    final isSaved = _savedRouteNames.containsKey(index);
+    final foreground =
+        isSelected ? colorScheme.onPrimaryContainer : colorScheme.onSurface;
+    final borderRadius = BorderRadius.circular(AppRadius.medium);
+
+    return Semantics(
+      container: true,
+      button: true,
+      selected: isSelected,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        // 小さな変化なので 200ms。「動きを減らす」の設定では動かさない
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : Durations.short4,
         decoration: BoxDecoration(
-          color: isSelected ? Colors.blue : Colors.white,
-          borderRadius: BorderRadius.circular(10),
+          // 選んでいる候補は primaryContainer にし、色だけに頼らないよう枠線でも示す
+          color: isSelected
+              ? colorScheme.primaryContainer
+              : colorScheme.surfaceContainerLow,
+          borderRadius: borderRadius,
           border: Border.all(
-            color: isSelected ? Colors.blue : Colors.grey.shade300,
+            color: isSelected
+                ? colorScheme.primary
+                : colorScheme.surfaceContainerLow,
+            width: 2,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.1),
-              blurRadius: 4,
-              offset: const Offset(0, 2),
-            ),
-          ],
+          // 地図の上に浮かせる（Card と同じ影 1）
+          boxShadow: kElevationToShadow[1],
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Text(
-                  '候補${index + 1}',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    color: isSelected ? Colors.white : Colors.black87,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: borderRadius,
+            onTap: () => _selectCandidate(index),
+            child: Padding(
+              // 3 枚並ぶため、カードの内側の余白を詰める
+              padding: const EdgeInsets.all(AppSpacing.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          '候補 ${index + 1}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              textTheme.labelLarge?.copyWith(color: foreground),
+                        ),
+                      ),
+                      if (isSaved) ...[
+                        const SizedBox(width: AppSpacing.xs),
+                        Icon(
+                          Icons.bookmark_rounded,
+                          size: 20,
+                          semanticLabel: '保存済み',
+                          color: isSelected
+                              ? colorScheme.onPrimaryContainer
+                              : colorScheme.primary,
+                        ),
+                      ],
+                    ],
                   ),
-                ),
-                if (_savedRouteNames.containsKey(index)) ...[
-                  const SizedBox(width: 4),
-                  Icon(Icons.bookmark,
-                      size: 14,
-                      color: isSelected ? Colors.white : Colors.blue),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    candidate.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: isSelected
+                          ? colorScheme.onPrimaryContainer
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    formatDistanceKm(candidate.distance / 1000),
+                    style: textTheme.titleMedium?.copyWith(
+                      color: foreground,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ],
-              ],
-            ),
-            const SizedBox(height: 2),
-            Text(
-              candidate.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                color: isSelected ? Colors.white70 : Colors.grey[700],
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              '${(candidate.distance / 1000).toStringAsFixed(2)} km',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-                color: isSelected ? Colors.white : Colors.blue,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -377,341 +427,168 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) Navigator.pop(context, null);
-      },
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('ルート提案'),
-          centerTitle: true,
-          elevation: 0,
-          actions: [
-            if (!_isLoading && _generatedRoute != null) ...[
-              // スケッチ表示切替（地図ビュー時のみ有効）
-              if (!_showPreview)
-                IconButton(
-                  icon: Icon(
-                    _showSketch ? Icons.visibility : Icons.visibility_off,
-                    color: Colors.black,
-                  ),
-                  onPressed: () => setState(() => _showSketch = !_showSketch),
-                  tooltip: 'スケッチの表示/非表示',
-                ),
-              // プレビュー切り替えボタン
+    final hasRoute = !_isLoading && _generatedRoute != null;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('ルート提案'),
+        actions: [
+          if (hasRoute) ...[
+            // スケッチを重ねて出す（地図のときだけ）
+            if (!_showPreview)
               IconButton(
-                icon: Icon(
-                  _showPreview ? Icons.map : Icons.art_track,
-                  color: _showPreview ? Colors.blue : Colors.black,
-                ),
-                onPressed: () => setState(() => _showPreview = !_showPreview),
-                tooltip: _showPreview ? '地図に戻る' : '作品プレビュー',
+                isSelected: _showSketch,
+                icon: const Icon(Icons.visibility_off_rounded),
+                selectedIcon: const Icon(Icons.visibility_rounded),
+                tooltip: _showSketch ? 'スケッチを非表示にする' : 'スケッチを表示する',
+                onPressed: () => setState(() => _showSketch = !_showSketch),
               ),
-            ],
+            // 地図と作品プレビューの切り替え
+            IconButton(
+              isSelected: _showPreview,
+              icon: const Icon(Icons.art_track_rounded),
+              selectedIcon: const Icon(Icons.map_rounded),
+              tooltip: _showPreview ? '地図に戻る' : '作品プレビューを表示する',
+              onPressed: () => setState(() => _showPreview = !_showPreview),
+            ),
           ],
-        ),
-        body: _isLoading
-            ? const Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 16),
-                    Text('ルートを生成中...'),
-                  ],
-                ),
-              )
-            : _showPreview
-                ? _buildArtworkPreview()
-                : _buildMapView(),
+        ],
       ),
+      body: _isLoading
+          ? const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator.adaptive(),
+                  SizedBox(height: AppSpacing.lg),
+                  Text('ルートの候補を探しています…'),
+                ],
+              ),
+            )
+          : Stack(
+              children: [
+                if (_showPreview)
+                  _buildArtworkPreview()
+                else
+                  Positioned.fill(child: _buildMapView()),
+                // 下部: 候補の選択と、保存・歩く開始ボタン
+                _buildBottomPanel(),
+              ],
+            ),
     );
   }
 
   // ─── 地図ビュー ──────────────────────────────────────────
 
   Widget _buildMapView() {
-    return Stack(
-      children: [
-        GoogleMap(
-          initialCameraPosition: CameraPosition(
-            target: widget.startingPoint,
-            zoom: 15,
-          ),
-          onMapCreated: (controller) {
-            _mapController = controller;
-            // 地図のレイアウト完了を待ってからルート全体に合わせる
-            Future.delayed(
-                const Duration(milliseconds: 300), _fitCameraToRoute);
-          },
-          polylines: _buildPolylines(),
-          markers: _buildMarkers(),
-          myLocationEnabled: true,
-          myLocationButtonEnabled: true,
-        ),
-
-        // 下部: 保存・歩く開始ボタン
-        _buildActionButtons(),
-      ],
+    return GoogleMap(
+      initialCameraPosition: CameraPosition(
+        target: widget.startingPoint,
+        zoom: 15,
+      ),
+      onMapCreated: (controller) {
+        _mapController = controller;
+        // 地図のレイアウト完了を待ってからルート全体に合わせる
+        Future.delayed(const Duration(milliseconds: 300), _fitCameraToRoute);
+      },
+      // ルートが下のパネルに隠れないよう、パネルの高さだけ余白を空ける
+      // （Google のロゴもパネルの上に出る）
+      padding: EdgeInsets.only(bottom: _bottomPanelHeight),
+      polylines: _buildPolylines(),
+      markers: _buildMarkers(),
+      // 現在地の表示は記録の画面だけで使う。現在地は出発地のピンで分かる
+      myLocationEnabled: false,
+      myLocationButtonEnabled: false,
     );
   }
 
   // ─── 作品キャンバスプレビュー ─────────────────────────────
 
-  /// 下書きキャンバスを選択して _draftCanvasData を更新
-  Future<void> _selectDraftCanvas() async {
-    final result = await Navigator.push<Map<String, dynamic>>(
-      context,
-      MaterialPageRoute(
-        builder: (context) => DraftListScreen(
-          onDraftSelected: (draft) => Navigator.pop(context, draft),
-        ),
-      ),
-    );
-    if (result != null && mounted) {
-      setState(() {
-        _draftCanvasData = result;
-        // 選んだキャンバスの縮尺でプレビューする
-        final savedScale = result['scaleBarDistance'];
-        if (savedScale != null) {
-          _scaleBarDistanceMeters = (savedScale as num).toDouble();
-        }
-      });
-    }
-  }
-
+  /// 作品の制作のキャンバスに、選んでいる候補を重ねて見せる
+  ///
+  /// ルートは、スケッチを描いた位置と向き・キャンバスの縮尺で置く（ここでは動かせない）
   Widget _buildArtworkPreview() {
+    final appColors = context.appColors;
     final route = _generatedRoute!;
-    final routeScale = _computeRouteScale(route);
-    final displaySize = _trajectorySize * routeScale;
-    // 回転ハンドルを含むタッチ領域（四隅をカバーするため対角線以上）
-    final touchArea = displaySize * math.sqrt(2) + 40.0;
-
-    final draftTrajectories = (_draftCanvasData?['trajectories'] as List?)
+    final displaySize = _trajectorySize * _computeRouteScale(route);
+    // 回転した候補は、スケッチと同じ向きに戻して表示する
+    // （地図上の反時計回り＝画面上で時計回りに戻す）
+    final rotation = _selectedCandidate!.rotationDegrees * math.pi / 180.0;
+    final canvasTrajectories = (widget.canvasData?['trajectories'] as List?)
             ?.cast<Map<String, dynamic>>() ??
         [];
+    final center = widget.previewCenter ?? const Offset(0.5, 0.5);
 
-    // 下書き保存時のスケールバー値。ない場合は現在値と同一（倍率 1.0）
-    final savedScaleBarDistance =
-        (_draftCanvasData?['scaleBarDistance'] as num?)?.toDouble() ??
-            _scaleBarDistanceMeters;
-    final scaleMultiplier = savedScaleBarDistance / _scaleBarDistanceMeters;
+    return Positioned(
+      left: 0,
+      top: 0,
+      right: 0,
+      // キャンバスは下のパネルの上まで（ルートや軌跡がパネルに隠れないように）
+      bottom: _bottomPanelHeight,
+      child: ColoredBox(
+        color: appColors.canvasBackground,
+        child: LayoutBuilder(builder: (context, constraints) {
+          final position = Offset(constraints.maxWidth * center.dx,
+              constraints.maxHeight * center.dy);
+          return Stack(
+            children: [
+              // 作品の制作のキャンバスにある軌跡
+              if (canvasTrajectories.isNotEmpty)
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: DraftCanvasOverlayPainter(
+                      trajectories: canvasTrajectories,
+                      color: appColors.strokeNormal.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ),
 
-    return LayoutBuilder(builder: (context, constraints) {
-      // 初回レンダリング時はスケッチした位置（なければキャンバス中央）に配置
-      final initialCenter = widget.initialPreviewCenter ?? const Offset(0.5, 0.5);
-      final position = _routePreviewPosition ??
-          Offset(constraints.maxWidth * initialCenter.dx,
-              constraints.maxHeight * initialCenter.dy);
-
-      // 回転ハンドルの座標（右上コーナー、回転角度を反映）
-      const double handleSize = 28.0;
-      final double radius = displaySize / 2 * math.sqrt(2);
-      final double handleAngle = -math.pi / 4 + _routePreviewRotation;
-      final double handleX =
-          touchArea / 2 + radius * math.cos(handleAngle) - handleSize / 2;
-      final double handleY =
-          touchArea / 2 + radius * math.sin(handleAngle) - handleSize / 2;
-
-      return Stack(
-        key: _previewKey,
-        children: [
-          // グレー背景
-          Container(color: Colors.grey[200]),
-
-          // 下書きキャンバスの軌跡をスケール反映して背景描画
-          if (draftTrajectories.isNotEmpty)
-            Positioned.fill(
-              child: CustomPaint(
-                painter: DraftCanvasOverlayPainter(
-                  trajectories: draftTrajectories,
-                  scaleMultiplier: scaleMultiplier,
+              // 選んでいる候補のルート
+              Positioned(
+                left: position.dx - displaySize / 2,
+                top: position.dy - displaySize / 2,
+                width: displaySize,
+                height: displaySize,
+                child: Transform.rotate(
+                  angle: rotation,
+                  child: CustomPaint(
+                    painter: RoutePreviewPainter(
+                      route: route,
+                      color: appColors.suggestedRoute,
+                      startColor: appColors.routeSketchStart,
+                      endColor: appColors.routeSketchEnd,
+                    ),
+                  ),
                 ),
               ),
-            ),
 
-          // 移動・回転可能な新しいルート
-          Positioned(
-            left: position.dx - touchArea / 2,
-            top: position.dy - touchArea / 2,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onPanUpdate: (details) {
-                if (!_isRotationHandleDragging) {
-                  setState(() {
-                    _routePreviewPosition = position + details.delta;
-                  });
-                }
-              },
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  // 透明なヒットエリア
-                  SizedBox(width: touchArea, height: touchArea),
-
-                  // ルートボックス（回転・スケール適用）
-                  Positioned(
-                    left: (touchArea - displaySize) / 2,
-                    top: (touchArea - displaySize) / 2,
-                    child: Transform.rotate(
-                      angle: _routePreviewRotation,
-                      child: Container(
-                        width: displaySize,
-                        height: displaySize,
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: _isRouteRotating
-                                ? Colors.deepOrange
-                                : Colors.orange,
-                            width: 2,
-                          ),
-                        ),
-                        child: CustomPaint(
-                          size: Size(displaySize, displaySize),
-                          painter: RoutePreviewPainter(route: route),
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  // 回転ハンドル
-                  Positioned(
-                    left: handleX,
-                    top: handleY,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onPanStart: (details) {
-                        final canvasBox = _previewKey.currentContext
-                            ?.findRenderObject() as RenderBox?;
-                        if (canvasBox != null) {
-                          final canvasOrigin =
-                              canvasBox.localToGlobal(Offset.zero);
-                          final touchInCanvas =
-                              details.globalPosition - canvasOrigin;
-                          _rotationStartAngle = math.atan2(
-                            touchInCanvas.dy - position.dy,
-                            touchInCanvas.dx - position.dx,
-                          );
-                          _routePreviewLastRotation = _routePreviewRotation;
-                        }
-                        setState(() {
-                          _isRotationHandleDragging = true;
-                          _isRouteRotating = true;
-                        });
-                      },
-                      onPanUpdate: (details) {
-                        if (!_isRotationHandleDragging ||
-                            _rotationStartAngle == null) return;
-                        final canvasBox = _previewKey.currentContext
-                            ?.findRenderObject() as RenderBox?;
-                        if (canvasBox == null) return;
-                        final canvasOrigin =
-                            canvasBox.localToGlobal(Offset.zero);
-                        final touchInCanvas =
-                            details.globalPosition - canvasOrigin;
-                        final currentAngle = math.atan2(
-                          touchInCanvas.dy - position.dy,
-                          touchInCanvas.dx - position.dx,
-                        );
-                        setState(() {
-                          _routePreviewRotation = _routePreviewLastRotation +
-                              (currentAngle - _rotationStartAngle!);
-                        });
-                      },
-                      onPanEnd: (_) {
-                        setState(() {
-                          _isRotationHandleDragging = false;
-                          _isRouteRotating = false;
-                          _rotationStartAngle = null;
-                          _routePreviewLastRotation = _routePreviewRotation;
-                        });
-                      },
-                      child: Container(
-                        width: handleSize,
-                        height: handleSize,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: _isRouteRotating
-                                ? Colors.deepOrange
-                                : Colors.orange,
-                            width: 2.0,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.3),
-                              blurRadius: 4,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
-                        ),
-                        child: Icon(
-                          Icons.rotate_right,
-                          size: 18,
-                          color: _isRouteRotating
-                              ? Colors.deepOrange
-                              : Colors.orange,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+              // スケールバー（左上。作品の制作のキャンバスと同じ）
+              Positioned(
+                top: AppSpacing.sm,
+                left: AppSpacing.sm,
+                child: CanvasScaleBar(distanceMeters: _scaleBarDistanceMeters),
               ),
-            ),
-          ),
-
-          // スケールバー（左上）
-          Positioned(
-            top: 8,
-            left: 8,
-            child: Container(
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.9),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: CanvasScaleBar(distanceMeters: _scaleBarDistanceMeters),
-            ),
-          ),
-
-          // 下書きキャンバス選択ボタン（右上）
-          Positioned(
-            top: 8,
-            right: 8,
-            child: ElevatedButton.icon(
-              onPressed: _selectDraftCanvas,
-              icon: const Icon(Icons.folder_open, size: 16),
-              label: Text(
-                _draftCanvasData != null ? 'キャンバス変更' : 'キャンバス選択',
-                style: const TextStyle(fontSize: 12),
-              ),
-              style: ElevatedButton.styleFrom(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              ),
-            ),
-          ),
-
-          // 下部: 保存・歩く開始ボタン
-          _buildActionButtons(),
-        ],
-      );
-    });
+            ],
+          );
+        }),
+      ),
+    );
   }
 
   // ─── Polylines / Markers ─────────────────────────────────
 
   Set<Polyline> _buildPolylines() {
-    Set<Polyline> polylines = {};
+    final appColors = context.appColors;
+    final polylines = <Polyline>{};
 
-    // 選択中の候補を青で太く、ほかの候補は灰色で表示（タップで切り替え）
+    // 選んでいる候補を太く、ほかの候補は同じ色を薄く細く表示（タップで切り替え）
     for (int i = 0; i < _candidates.length; i++) {
       final isSelected = i == _selectedIndex;
       polylines.add(Polyline(
         polylineId: PolylineId('candidate_$i'),
         points: _candidates[i].route,
-        color: isSelected ? Colors.blue : Colors.grey.withValues(alpha: 0.7),
+        color: isSelected
+            ? appColors.suggestedRoute
+            : appColors.suggestedRoute.withValues(alpha: 0.5),
         width: isSelected ? 6 : 4,
         zIndex: isSelected ? 1 : 0,
         geodesic: true,
@@ -720,11 +597,12 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
       ));
     }
 
+    // スケッチ（キャンバスで描いた線と同じ色を薄く）
     if (_showSketch && _selectedCandidate != null) {
       polylines.add(Polyline(
         polylineId: const PolylineId('sketch_route'),
         points: _selectedCandidate!.targetPath,
-        color: Colors.red.withValues(alpha: 0.5),
+        color: appColors.routeSketch.withValues(alpha: 0.5),
         width: 3,
         zIndex: -1,
       ));
@@ -734,18 +612,22 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
   }
 
   Set<Marker> _buildMarkers() {
+    final appColors = context.appColors;
     return {
       Marker(
         markerId: const MarkerId('starting_point'),
         position: widget.startingPoint,
         infoWindow: const InfoWindow(title: '出発地（現在地）'),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue),
+        // ピンは色合い（hue）だけ指定できるため、スケッチの始点・終点の色から取る
+        icon: BitmapDescriptor.defaultMarkerWithHue(
+            HSVColor.fromColor(appColors.routeSketchStart).hue),
       ),
       Marker(
         markerId: const MarkerId('destination'),
         position: _generatedRoute?.last ?? widget.destination,
         infoWindow: const InfoWindow(title: '目的地'),
-        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
+        icon: BitmapDescriptor.defaultMarkerWithHue(
+            HSVColor.fromColor(appColors.routeSketchEnd).hue),
       ),
     };
   }
@@ -757,7 +639,17 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
 class RoutePreviewPainter extends CustomPainter {
   final List<LatLng> route;
 
-  RoutePreviewPainter({required this.route});
+  /// 線の色と、始点・終点の印の色
+  final Color color;
+  final Color startColor;
+  final Color endColor;
+
+  RoutePreviewPainter({
+    required this.route,
+    required this.color,
+    required this.startColor,
+    required this.endColor,
+  });
 
   static double _latToMercatorY(double lat) {
     final rad = lat * math.pi / 180.0;
@@ -771,7 +663,8 @@ class RoutePreviewPainter extends CustomPainter {
     if (route.length < 2) return;
 
     final coords = route
-        .map((p) => MapEntry(_lonToMercatorX(p.longitude), _latToMercatorY(p.latitude)))
+        .map((p) =>
+            MapEntry(_lonToMercatorX(p.longitude), _latToMercatorY(p.latitude)))
         .toList();
 
     final minX = coords.map((c) => c.key).reduce(math.min);
@@ -808,7 +701,7 @@ class RoutePreviewPainter extends CustomPainter {
     }).toList();
 
     final paint = Paint()
-      ..color = Colors.blue
+      ..color = color
       ..strokeWidth = 3.0
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
@@ -820,14 +713,17 @@ class RoutePreviewPainter extends CustomPainter {
     }
     canvas.drawPath(path, paint);
 
-    // 始点（緑）・終点（赤）
-    canvas.drawCircle(pixels.first, 4.0, Paint()..color = Colors.green);
-    canvas.drawCircle(pixels.last, 4.0, Paint()..color = Colors.red);
+    // 始点・終点
+    canvas.drawCircle(pixels.first, 4.0, Paint()..color = startColor);
+    canvas.drawCircle(pixels.last, 4.0, Paint()..color = endColor);
   }
 
   @override
   bool shouldRepaint(RoutePreviewPainter oldDelegate) =>
-      route != oldDelegate.route;
+      route != oldDelegate.route ||
+      color != oldDelegate.color ||
+      startColor != oldDelegate.startColor ||
+      endColor != oldDelegate.endColor;
 }
 
 // ─── 下書きキャンバスオーバーレイ用 Painter ───────────────────────
@@ -835,17 +731,15 @@ class RoutePreviewPainter extends CustomPainter {
 
 class DraftCanvasOverlayPainter extends CustomPainter {
   final List<Map<String, dynamic>> trajectories;
-  final double scaleMultiplier;
   static const double _trajectorySize = 100.0;
 
-  /// 線の色と太さ（縮小して描くサムネイルでは、見やすいように指定する）
-  final Color? color;
+  /// 線の色と太さ（縮小して描くサムネイルでは、見やすいように太さを指定する）
+  final Color color;
   final double strokeWidth;
 
   DraftCanvasOverlayPainter({
     required this.trajectories,
-    this.scaleMultiplier = 1.0,
-    this.color,
+    required this.color,
     this.strokeWidth = 2.0,
   });
 
@@ -864,8 +758,7 @@ class DraftCanvasOverlayPainter extends CustomPainter {
 
       final normX = (traj['position']?['dx'] as num?)?.toDouble() ?? 0.5;
       final normY = (traj['position']?['dy'] as num?)?.toDouble() ?? 0.5;
-      final savedScale = (traj['scale'] as num?)?.toDouble() ?? 1.0;
-      final scale = savedScale * scaleMultiplier;
+      final scale = (traj['scale'] as num?)?.toDouble() ?? 1.0;
       final rotation = (traj['rotation'] as num?)?.toDouble() ?? 0.0;
 
       final coords = positions
@@ -914,7 +807,7 @@ class DraftCanvasOverlayPainter extends CustomPainter {
       canvas.translate(-_trajectorySize / 2, -_trajectorySize / 2);
 
       final paint = Paint()
-        ..color = color ?? Colors.blue.withValues(alpha: 0.6)
+        ..color = color
         ..strokeWidth = strokeWidth / scale
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
