@@ -19,19 +19,29 @@
 <meta name="twitter:card" content="summary">
 <style>
   :root {
-    --bg: #111318;
-    --panel: rgba(0, 0, 0, 0.72);
-    --text: #f2f2f2;
-    --muted: rgba(255, 255, 255, 0.65);
-    --stage-bg: #eeeeee;
-    --accent: #ff5252;
+    /* 色はデザイン定義書の「軌跡・作品の色」と同じ名前（小文字とハイフン）・同じ値にする
+       （アプリのスライドショーと同じ色） */
+    --slideshow-background: #111318;
+    --on-slideshow: #f2f2f2;
+    --canvas-background: #eeeeee;
+    --stroke-normal: #2196f3;
+    --stroke-highlight: #f44336;
+    --steps-accent: #64b5f6;
+    --distance-accent: #81c784;
+    /* 上の色を透かした色（末尾の数字が不透明度の %．アプリと同じ割合） */
+    --on-slideshow-65: rgba(242, 242, 242, 0.65);   /* 薄い文字 */
+    --on-slideshow-40: rgba(242, 242, 242, 0.40);   /* 設定シートの取っ手 */
+    --on-slideshow-28: rgba(242, 242, 242, 0.28);   /* 押している間のボタン */
+    --on-slideshow-22: rgba(242, 242, 242, 0.22);   /* 進行バーのまだ再生していない部分 */
+    --on-slideshow-12: rgba(242, 242, 242, 0.12);   /* ボタンの下地 */
+    --slideshow-background-72: rgba(17, 19, 24, 0.72);  /* 地図の上の記録カード */
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
     height: 100%;
-    background: var(--bg);
-    color: var(--text);
+    background: var(--slideshow-background);
+    color: var(--on-slideshow);
     font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
@@ -59,7 +69,7 @@
   header .summary {
     margin-top: 2px;
     font-size: 12px;
-    color: var(--muted);
+    color: var(--on-slideshow-65);
   }
   #stage-wrap {
     flex: 1 1 auto;
@@ -72,7 +82,7 @@
   #stage {
     position: relative;
     overflow: hidden;
-    background: var(--stage-bg);
+    background: var(--canvas-background);
     border-radius: 10px;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
   }
@@ -96,9 +106,9 @@
     position: absolute;
     left: 12px; right: 12px; bottom: 12px;
     padding: 10px 14px;
-    background: var(--panel);
+    background: var(--slideshow-background-72);
     border-radius: 12px;
-    color: var(--text);
+    color: var(--on-slideshow);
     font-size: 12px;
     display: flex;
     justify-content: space-around;
@@ -112,9 +122,9 @@
   }
   #info-card .item { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
   #info-card .item svg { width: 14px; height: 14px; }
-  #info-card .date { color: #fff; font-weight: 600; }
-  #info-card .steps svg { fill: #64b5f6; }
-  #info-card .distance svg { fill: #81c784; }
+  #info-card .date { color: var(--on-slideshow); font-weight: 600; }
+  #info-card .steps svg { fill: var(--steps-accent); }
+  #info-card .distance svg { fill: var(--distance-accent); }
   #controls {
     flex: none;
     padding: 10px 16px 14px;
@@ -132,7 +142,7 @@
   }
   #progress span {
     flex: 1;
-    background: rgba(255, 255, 255, 0.22);
+    background: var(--on-slideshow-22);
     border-radius: 2px;
     overflow: hidden;
     position: relative;
@@ -142,10 +152,10 @@
     position: absolute;
     left: 0; top: 0; bottom: 0;
     width: 0;
-    background: var(--accent);
+    background: var(--stroke-highlight);
     transition: width 0.3s ease;
   }
-  #progress span.done::after { width: 100%; background: #fff; }
+  #progress span.done::after { width: 100%; background: var(--on-slideshow); }
   #progress span.active::after { width: 100%; }
   .buttons {
     display: flex;
@@ -155,8 +165,8 @@
   .buttons button {
     appearance: none;
     border: 0;
-    background: rgba(255, 255, 255, 0.12);
-    color: #fff;
+    background: var(--on-slideshow-12);
+    color: var(--on-slideshow);
     width: 40px; height: 40px;
     border-radius: 20px;
     font-size: 16px;
@@ -165,14 +175,14 @@
     align-items: center;
     justify-content: center;
   }
-  .buttons button:active { background: rgba(255, 255, 255, 0.28); }
+  .buttons button:active { background: var(--on-slideshow-28); }
   .buttons button.wide { width: auto; padding: 0 14px; font-size: 13px; font-weight: 600; }
-  .buttons button svg { width: 18px; height: 18px; fill: #fff; }
+  .buttons button svg { width: 18px; height: 18px; fill: var(--on-slideshow); }
   .buttons .counter {
     min-width: 56px;
     text-align: center;
     font-size: 13px;
-    color: var(--muted);
+    color: var(--on-slideshow-65);
     font-variant-numeric: tabular-nums;
   }
   /* 再生順・再生方法の設定シート（アプリの設定シートと同じ見た目） */
@@ -191,7 +201,7 @@
     max-width: 520px;
     margin: 0 auto;
     padding: 10px 16px calc(16px + env(safe-area-inset-bottom));
-    background: var(--bg);
+    background: var(--slideshow-background);
     border-radius: 16px 16px 0 0;
     box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.45);
     transform: translateY(100%);
@@ -209,10 +219,10 @@
     width: 36px; height: 4px;
     margin: 0 auto 14px;
     border-radius: 2px;
-    background: rgba(255, 255, 255, 0.22);
+    background: var(--on-slideshow-40);
   }
   #settings .group + .group { margin-top: 18px; }
-  #settings .group-title { margin-bottom: 8px; font-size: 13px; color: var(--muted); }
+  #settings .group-title { margin-bottom: 8px; font-size: 13px; color: var(--on-slideshow-65); }
   #settings .options { display: flex; flex-wrap: wrap; gap: 8px; }
   #settings .options button {
     appearance: none;
@@ -220,14 +230,14 @@
     min-height: 40px;
     padding: 0 14px;
     border-radius: 20px;
-    background: rgba(255, 255, 255, 0.12);
-    color: #fff;
+    background: var(--on-slideshow-12);
+    color: var(--on-slideshow);
     font: inherit;
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
   }
-  #settings .options button[aria-pressed="true"] { background: #fff; color: var(--bg); }
+  #settings .options button[aria-pressed="true"] { background: var(--on-slideshow); color: var(--slideshow-background); }
   /* 狭い画面でも再生バーのボタンを一列に収める */
   @media (max-width: 360px) {
     .buttons { gap: 4px; }
@@ -238,7 +248,7 @@
     flex: none;
     text-align: center;
     font-size: 11px;
-    color: var(--muted);
+    color: var(--on-slideshow-65);
     padding: 0 16px 10px;
   }
   footer a { color: inherit; }
@@ -250,7 +260,7 @@
     justify-content: center;
     text-align: center;
     padding: 24px;
-    background: var(--bg);
+    background: var(--slideshow-background);
     z-index: 10;
     font-size: 14px;
     line-height: 1.7;
@@ -258,8 +268,8 @@
   #status.hidden { display: none; }
   #status .spinner {
     width: 28px; height: 28px;
-    border: 3px solid rgba(255,255,255,0.2);
-    border-top-color: #fff;
+    border: 3px solid var(--on-slideshow-22);
+    border-top-color: var(--on-slideshow);
     border-radius: 50%;
     margin: 0 auto 14px;
     animation: spin 0.9s linear infinite;
@@ -304,7 +314,7 @@
         <svg viewBox="0 0 24 24"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
       </button>
       <span class="counter" id="counter">- / -</span>
-      <button id="btn-speed" class="wide" title="再生速度">1倍速</button>
+      <button id="btn-speed" class="wide" title="再生速度">1 倍速</button>
       <button id="btn-settings" title="再生順・再生方法" aria-label="再生順・再生方法" aria-haspopup="dialog" aria-controls="settings">
         <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
       </button>
@@ -367,8 +377,11 @@ const TIMING = {
 /* アプリ側 PolylinePainter と同じ描画パラメータ */
 const TRAJECTORY_SIZE = 100;   // ストロークのコンテナサイズ（論理 px）
 const PADDING = 0.1;           // コンテナ内の余白（10%）
-const COLOR_NORMAL = '#2196F3';     // Colors.blue
-const COLOR_HIGHLIGHT = '#F44336';  // Colors.red
+// 軌跡の色は CSS の --stroke-normal・--stroke-highlight から読む
+// （デザイン定義書の strokeNormal・strokeHighlight．アプリと同じ色）
+const rootStyle = getComputedStyle(document.documentElement);
+const COLOR_NORMAL = rootStyle.getPropertyValue('--stroke-normal').trim();
+const COLOR_HIGHLIGHT = rootStyle.getPropertyValue('--stroke-highlight').trim();
 const MAP_OPACITY = 0.85;
 
 /* =========================================================================
@@ -1008,7 +1021,7 @@ function bindControls() {
   $('btn-speed').addEventListener('click', () => {
     const idx = viewer.speedOptions.indexOf(viewer.speed);
     viewer.speed = viewer.speedOptions[(idx + 1) % viewer.speedOptions.length];
-    $('btn-speed').textContent = `${viewer.speed}倍速`;
+    $('btn-speed').textContent = `${viewer.speed} 倍速`;
   });
   $('btn-settings').addEventListener('click', openSettings);
   $('settings-backdrop').addEventListener('click', closeSettings);
