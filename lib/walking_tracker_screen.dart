@@ -24,6 +24,7 @@ import 'utils/step_estimation.dart';
 import 'utils/trajectory_filter.dart';
 import 'utils/utils.dart';
 import 'widgets/adaptive_dialog_action.dart';
+import 'widgets/recording_stats.dart';
 import 'widgets/sliding_segmented_control.dart';
 
 /// 画面遷移を監視する RouteObserver（MaterialApp.navigatorObservers に登録する）
@@ -1066,15 +1067,25 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (_isRecording) ...[
-                  _buildRecordingStats(context),
-                  const SizedBox(height: AppSpacing.md),
-                ],
-                _buildModeSwitch(),
+                // 記録中はモードを変えないので、切り替えのあった場所に距離・歩数・時間を出す
+                // （地図を隠す面積を、記録前と同じくらいに抑える）
+                if (_isRecording)
+                  RecordingStats(
+                    distanceKm: _totalDistance,
+                    steps: _stepCount,
+                    stepsLabel: _stepsLabel,
+                    elapsed: _recordingStartedAt == null
+                        ? Duration.zero
+                        : DateTime.now().difference(_recordingStartedAt!),
+                    width: _modeSwitchWidth,
+                  )
+                else
+                  _buildModeSwitch(),
                 const SizedBox(height: AppSpacing.md),
+                // 記録ボタンも、モードの切り替えと同じ幅にそろえる
                 SizedBox(
                   key: _recordButtonKey,
-                  width: 200,
+                  width: _modeSwitchWidth,
                   child: _buildRecordButton(context),
                 ),
               ],
@@ -1085,56 +1096,9 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     );
   }
 
-  /// 記録中の距離・歩数・経過時間（定義書の「画面ごとのレイアウト > 記録」）
-  Widget _buildRecordingStats(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final startedAt = _recordingStartedAt;
-    final elapsed = startedAt == null
-        ? Duration.zero
-        : DateTime.now().difference(startedAt);
-
-    Widget stat(String label, String value) => Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // 文字を大きくしてもはみ出さないよう、収まらなければ縮める
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  value,
-                  style: textTheme.titleLarge?.copyWith(
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                label,
-                style: textTheme.labelMedium
-                    ?.copyWith(color: colorScheme.onSurfaceVariant),
-              ),
-            ],
-          ),
-        );
-
-    return Material(
-      color: colorScheme.surfaceContainer,
-      elevation: 3,
-      borderRadius: BorderRadius.circular(AppRadius.large),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-            vertical: AppSpacing.md, horizontal: AppSpacing.sm),
-        child: Row(
-          children: [
-            stat('距離', formatDistanceKm(_totalDistance)),
-            stat(_stepsLabel, formatSteps(_stepCount)),
-            stat('時間', formatElapsed(elapsed)),
-          ],
-        ),
-      ),
-    );
-  }
+  // モードの切り替えの、選択肢 1 つの幅と全体の幅（記録中の表示も同じ幅にする）
+  static const double _modeSegmentWidth = 112;
+  static const double _modeSwitchWidth = _modeSegmentWidth * 2 + AppSpacing.xs * 2;
 
   /// 記録モード（フリー・ルート）の切り替え
   ///
@@ -1143,6 +1107,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   Widget _buildModeSwitch() {
     return SlidingSegmentedControl<RecordingMode>(
       key: _modeToggleKey,
+      segmentWidth: _modeSegmentWidth,
       segments: const [
         SlidingSegment(
           value: RecordingMode.freeMode,
@@ -1169,7 +1134,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   /// 記録ボタン（その画面の主な操作。記録中は止めるボタンにする）
   Widget _buildRecordButton(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    const size = Size(200, 48);
+    // 幅は外側の SizedBox（モードの切り替えと同じ幅）に合わせる
+    const size = Size.fromHeight(48);
     if (_isRecording) {
       // 記録中であることが一目で分かるよう、止めるボタンは error の赤にする
       return FilledButton.icon(
