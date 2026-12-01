@@ -165,7 +165,7 @@ class FitParser {
       print('✅ FITパース完了: ${(totalDistance / 1000).toStringAsFixed(2)}km, '
           '歩数: $totalSteps${isStepsEstimated ? '（推定）' : '（記録値）'}');
       return GarminActivityData(
-        activityName: '${_sportName(sport)} Activity',
+        activityName: activityNameFor(_sportName(sport)),
         positions: positions,
         recordDate: recordDate,
         distance: totalDistance / 1000, // メートルからキロメートルに変換

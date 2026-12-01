@@ -82,8 +82,7 @@ class TcxParser {
         recordDate = DateTime.tryParse(id);
       }
 
-      String activityName = activity.getAttribute('Sport') ?? 'Activity';
-      activityName = '$activityName Activity';
+      final activityName = activityNameFor(activity.getAttribute('Sport'));
 
       // すべてのLapから軌跡ポイントと距離を集める
       final positions = <Position>[];
@@ -258,6 +257,16 @@ class TcxParser {
   }
 }
 
+/// アクティビティの種類（TCX の Sport、FIT の sport を英語にした名前）を、
+/// 画面に出す日本語の名前にする（Apple Watch のワークアウトの名前と同じ）
+String activityNameFor(String? sport) => switch (sport) {
+      'Running' => 'ランニング',
+      'Biking' => 'サイクリング',
+      'Walking' => 'ウォーキング',
+      'Hiking' => 'ハイキング',
+      _ => 'アクティビティ',
+    };
+
 /// Garmin アクティビティデータを表すクラス
 class GarminActivityData {
   final String activityName;
@@ -276,9 +285,9 @@ class GarminActivityData {
     this.isStepsEstimated = false,
   });
 
-  /// 日付をフォーマットして取得
+  /// 日付をフォーマットして取得（「2026/11/30 09:00」の形）
   String getFormattedDate() {
-    return DateFormat('yyyy-MM-dd HH:mm').format(recordDate.toLocal());
+    return DateFormat('yyyy/MM/dd HH:mm').format(recordDate.toLocal());
   }
 
   /// グループID を生成（タイムスタンプベース）
