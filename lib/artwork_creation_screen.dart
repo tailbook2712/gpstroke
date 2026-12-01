@@ -21,12 +21,16 @@ import 'draft_store.dart';
 import 'polyline_painter.dart';
 import 'route_generation_screen.dart';
 import 'route_service.dart';
+import 'theme/app_colors.dart';
+import 'theme/app_spacing.dart';
 import 'trajectory.dart';
 import 'trajectory_store.dart';
 
 import 'utils/canvas_scale.dart';
 import 'utils/trajectory_usage.dart';
+import 'utils/display_format.dart';
 import 'utils/utils.dart';
+import 'widgets/adaptive_dialog_action.dart';
 
 class ArtworkCreationScreen extends StatefulWidget {
   /// 外部で確定済みのキャンバススケール（スケールバーの距離、メートル）
@@ -92,8 +96,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   // ガイド画像機能用の状態変数
   File? _guideImage;
   double _guideImageOpacity = 0.5;
-  bool _showGuideImagePanel = false; // コントロールパネルの表示・非表示
-  bool _showGuideImageControl = false; // 画面左上のコントロールボタン表示・非表示
+  bool _showGuideImagePanel = false; // 下絵の設定のパネル（右上のボタンの下）の表示・非表示
   bool _guideImageVisible = true; // ガイド画像の表示・非表示
   Offset _guideImagePosition = Offset.zero; // ガイド画像の位置
   double _guideImageScale = 1.0; // ガイド画像のスケール
@@ -199,7 +202,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('下書きの削除に失敗しました: $e')),
+        const SnackBar(content: Text('下書きを削除できませんでした。もう一度お試しください。')),
       );
       return;
     }
@@ -233,7 +236,6 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         _guideImageLocked = false;
         _guideImageVisible = true;
         _showGuideImagePanel = false;
-        _showGuideImageControl = false;
       }
       _scaleDecided = false;
     });
@@ -260,6 +262,23 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       prefs.setBool('coach_mark_artwork_shown', true);
     }
 
+    // コーチマークは画面を暗く覆い、その上に文字を出す（テーマの inverse の色の組）
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    Widget coachMarkText(String title, String body) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(title,
+                style: textTheme.titleLarge
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+            const SizedBox(height: AppSpacing.sm),
+            Text(body,
+                style: textTheme.bodyMedium
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+          ],
+        );
+
     final targets = [
       TargetFocus(
         identify: 'trajectory_list',
@@ -271,20 +290,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         contents: [
           TargetContent(
             align: ContentAlign.top,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Text('軌跡リスト',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 8),
-                Text('軌跡をドラッグしてキャンバスに配置しよう',
-                    style: TextStyle(color: Colors.white, fontSize: 14)),
-              ],
-            ),
+            child: coachMarkText('軌跡リスト', '軌跡をドラッグしてキャンバスに配置しよう'),
           ),
         ],
       ),
@@ -298,20 +304,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         contents: [
           TargetContent(
             align: ContentAlign.bottom,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Text('ツールボタン',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 8),
-                Text('ガイド画像の設定、ルート提案、レイヤーの確認ができます',
-                    style: TextStyle(color: Colors.white, fontSize: 14)),
-              ],
-            ),
+            child: coachMarkText('ツールボタン', '下絵の設定、ルート提案、レイヤーの確認ができます'),
           ),
         ],
       ),
@@ -325,20 +318,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         contents: [
           TargetContent(
             align: ContentAlign.bottom,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Text('スケールバー',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 8),
-                Text('このキャンバスの縮尺です。軌跡はこの縮尺の大きさで配置されます。\n制作を始めるときに決め、制作中は変更できません',
-                    style: TextStyle(color: Colors.white, fontSize: 14)),
-              ],
-            ),
+            child: coachMarkText('スケールバー', 'このキャンバスの縮尺です。軌跡はこの縮尺の大きさで配置されます。\n制作を始めるときに決め、制作中は変更できません'),
           ),
         ],
       ),
@@ -352,20 +332,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         contents: [
           TargetContent(
             align: ContentAlign.bottom,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Text('メニュー',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 8),
-                Text('作品の保存や下書き保存はここから',
-                    style: TextStyle(color: Colors.white, fontSize: 14)),
-              ],
-            ),
+            child: coachMarkText('メニュー', '作品の保存や下書き保存はここから'),
           ),
         ],
       ),
@@ -373,7 +340,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
     TutorialCoachMark(
       targets: targets,
-      colorShadow: Colors.black,
+      colorShadow: colorScheme.inverseSurface,
       textSkip: 'スキップ',
       paddingFocus: 10,
       opacityShadow: 0.8,
@@ -436,13 +403,13 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
           _showGuideImagePanel = true;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('ガイド画像を設定しました')),
+          const SnackBar(content: Text('下絵を設定しました')),
         );
       }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('画像の選択に失敗しました: $e')),
+        const SnackBar(content: Text('画像を選べませんでした。もう一度お試しください。')),
       );
     }
   }
@@ -454,11 +421,12 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     });
   }
 
-  // アートワークを保存するメソッドを修正
+  // 作品を保存する
   Future<void> _saveArtwork() async {
-    String artworkName = await _promptForArtworkName(); // 作品名を入力
+    final artworkName = await _promptForArtworkName(); // 作品名を入力
 
-    if (!mounted) return;
+    // キャンセルしたときは何もしない
+    if (!mounted || artworkName == null) return;
 
     if (artworkName.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -476,7 +444,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       context: context,
       barrierDismissible: false,
       builder: (context) => const Center(
-        child: CircularProgressIndicator(),
+        child: CircularProgressIndicator.adaptive(),
       ),
     );
 
@@ -588,7 +556,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('アートワークが保存されました!')),
+          const SnackBar(content: Text('作品を保存しました')),
         );
         // 制作のホームに戻る（作品に使った軌跡は、軌跡リストから外れる）
         _returnToHome();
@@ -602,7 +570,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('アートワークの保存に失敗しました: $e')),
+          const SnackBar(content: Text('作品を保存できませんでした。もう一度お試しください。')),
         );
       }
     }
@@ -626,37 +594,36 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     await WidgetsBinding.instance.endOfFrame;
   }
 
-  Future<String> _promptForArtworkName() async {
+  /// 作品名を入力してもらう（キャンセルしたときは null）
+  ///
+  /// 入力欄があるため、iOS でも Material のダイアログにする
+  Future<String?> _promptForArtworkName() async {
     String artworkName = '';
-    await showDialog(
+    return showDialog<String>(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: Text('作品名を入力'),
+          title: const Text('作品名を入力'),
           content: TextField(
             onChanged: (value) {
               artworkName = value;
             },
-            decoration: InputDecoration(hintText: '作品名'),
+            autofocus: true,
+            decoration: const InputDecoration(labelText: '作品名'),
           ),
           actions: [
             TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: Text('キャンセル'),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('キャンセル'),
             ),
             TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: Text('保存'),
+              onPressed: () => Navigator.pop(context, artworkName.trim()),
+              child: const Text('保存'),
             ),
           ],
         );
       },
     );
-    return artworkName;
   }
 
   // 選択された軌跡を削除する
@@ -754,9 +721,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(savedDraft['guideImageError'] == null
-              ? '途中保存しました。'
-              : '途中保存しました。ただし下絵は保存できませんでした: '
-                  '${savedDraft['guideImageError']}'),
+              ? '下書きを保存しました'
+              : '下書きを保存しました。ただし、下絵は保存できませんでした。'),
         ),
       );
 
@@ -771,7 +737,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     } catch (e) {
       if (!mounted) return false;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('途中保存に失敗しました: $e')),
+        const SnackBar(content: Text('下書きを保存できませんでした。もう一度お試しください。')),
       );
       return false;
     }
@@ -854,7 +820,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
       // ガイド画像は _restoreGuideImage で読み込めてから表示する
       _guideImage = null;
-      _showGuideImageControl = false;
+      _showGuideImagePanel = false;
       _unrestoredGuideImageDraft =
           draftData['hasGuideImage'] == true ? draftData : null;
     });
@@ -913,7 +879,6 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       _guideImageScale =
           (draftData['guideImageScale'] as num?)?.toDouble() ?? 1.0;
       _guideImageLocked = draftData['guideImageLocked'] as bool? ?? false;
-      _showGuideImageControl = true;
     });
   }
 
@@ -1021,7 +986,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       if (!mounted) return;
       setState(() => _isLocatingForRoute = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('現在地を取得できませんでした: $e')),
+        const SnackBar(
+            content: Text('現在地を取得できませんでした。位置情報の設定を確かめて、もう一度お試しください。')),
       );
       return;
     }
@@ -1085,24 +1051,28 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   Future<bool> _confirmLeaveForWalking() async {
     if (selectedTrajectories.isEmpty) return true;
 
-    final choice = await showDialog<String>(
+    final choice = await showAdaptiveDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('このルートで歩く'),
-        content: const Text('作品の制作画面を閉じて軌跡の記録画面に戻ります。\n'
-            '制作中のキャンバスを下書き保存しますか？'),
+      builder: (dialogContext) => AlertDialog.adaptive(
+        title: const Text('下書きを保存してから歩きますか？'),
+        content: const Text('軌跡の記録に移ると、制作中のキャンバスは閉じます。'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('キャンセル'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, 'discard'),
-            child: const Text('保存しない'),
-          ),
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '下書き保存',
+            isDefault: true,
             onPressed: () => Navigator.pop(dialogContext, 'save'),
-            child: const Text('下書き保存'),
+          ),
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '保存しない',
+            isDestructive: true,
+            onPressed: () => Navigator.pop(dialogContext, 'discard'),
+          ),
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: 'キャンセル',
+            onPressed: () => Navigator.pop(dialogContext),
           ),
         ],
       ),
@@ -1119,35 +1089,36 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   /// 高さは _buildBottomPanel が決めるので、その中に収まるように並べる。
   Widget _buildRouteSketchControls() {
     final lengthKm = _routeSketchLengthMeters() / 1000;
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     // スケッチ中の戻る操作は _handleBack でスケッチモードの終了として扱う
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md, vertical: AppSpacing.sm),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            '歩く距離の目安: 約 ${lengthKm.toStringAsFixed(2)} km',
+            '歩く距離の目安: 約 ${formatDistanceKm(lengthKm)}',
             textAlign: TextAlign.center,
             maxLines: 1,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.bold,
-              color: Colors.orange,
-            ),
+            style: textTheme.titleSmall,
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: AppSpacing.xs),
           Expanded(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.info_outline, size: 14, color: Colors.grey[700]),
-                const SizedBox(width: 4),
+                Icon(Icons.info_outline_rounded,
+                    size: 20, color: colorScheme.onSurfaceVariant),
+                const SizedBox(width: AppSpacing.xs),
                 Expanded(
                   child: Text(
                     '描き始めが現在地になります。スケールバーの縮尺で実際の大きさに換算されます',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: Colors.grey[700]),
+                    style: textTheme.bodySmall
+                        ?.copyWith(color: colorScheme.onSurfaceVariant),
                   ),
                 ),
               ],
@@ -1156,50 +1127,38 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
           Row(
             children: [
               _buildSketchToolButton(
-                icon: Icons.close,
+                icon: Icons.close_rounded,
                 label: 'やめる',
                 onPressed: _isLocatingForRoute ? null : _exitRouteSketchMode,
               ),
               _buildSketchToolButton(
-                icon: Icons.undo,
+                icon: Icons.undo_rounded,
                 label: '戻る',
                 onPressed: _routeSketchStrokes.isEmpty
                     ? null
                     : () => setState(() => _routeSketchStrokes.removeLast()),
               ),
               _buildSketchToolButton(
-                icon: Icons.delete_outline,
+                icon: Icons.delete_outline_rounded,
                 label: '全削除',
                 onPressed: _routeSketchStrokes.isEmpty
                     ? null
                     : () => setState(() => _routeSketchStrokes.clear()),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: AppSpacing.sm),
               // 主操作の「決定」だけを目立たせ、他は控えめな道具ボタンにする
               Expanded(
                 child: FilledButton.icon(
                   onPressed:
                       _isLocatingForRoute ? null : _proceedToRouteGeneration,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.orange[700],
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(0, 44),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
+                  // 現在地を調べている間は、押せない状態にして回る印を出す
                   icon: _isLocatingForRoute
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator.adaptive(
+                              strokeWidth: 2),
                         )
-                      : const Icon(Icons.check, size: 20),
+                      : const Icon(Icons.check_rounded),
                   label: const Text('決定', maxLines: 1),
                 ),
               ),
@@ -1216,25 +1175,73 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     required String label,
     required VoidCallback? onPressed,
   }) {
-    final color = onPressed == null ? Colors.grey[400] : Colors.grey[800];
-    return InkWell(
-      onTap: onPressed,
-      borderRadius: BorderRadius.circular(8),
-      child: SizedBox(
-        width: 56,
-        height: 44,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 22, color: color),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              maxLines: 1,
-              style: TextStyle(fontSize: 11, color: color),
+    final colorScheme = Theme.of(context).colorScheme;
+    // 押せないときは Material 3 の無効の色（onSurface の 38%）にする
+    final color = onPressed == null
+        ? colorScheme.onSurface.withValues(alpha: 0.38)
+        : colorScheme.onSurfaceVariant;
+    return Semantics(
+      button: true,
+      enabled: onPressed != null,
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(AppRadius.small),
+        child: SizedBox(
+          width: 56,
+          height: 48,
+          // 文字を大きくしてもはみ出さないよう、収まらなければ縮める
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: color),
+                Text(
+                  label,
+                  maxLines: 1,
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelSmall
+                      ?.copyWith(color: color),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
+      ),
+    );
+  }
+
+  /// キャンバスの上に浮かべるボタンの大きさ（指で触れる範囲 48 に合わせる）
+  static const double _canvasButtonSize = 48;
+
+  /// キャンバスの上に浮かべる道具のボタン（下絵・ルート提案・レイヤー・削除）
+  ///
+  /// キャンバスはダークモードでも明るいままなので、ボタンは自分の面（surface）を持ち、
+  /// どちらのモードでも見えるようにする。[isSelected] を渡すと、オンのときアイコンが
+  /// primary の色になる
+  Widget _buildCanvasButton({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onPressed,
+    bool? isSelected,
+    Color? backgroundColor,
+    Color? foregroundColor,
+  }) {
+    return Material(
+      color: backgroundColor ?? Theme.of(context).colorScheme.surface,
+      elevation: 3,
+      shape: const CircleBorder(),
+      child: IconButton(
+        icon: Icon(icon),
+        tooltip: tooltip,
+        isSelected: isSelected,
+        color: foregroundColor,
+        style: IconButton.styleFrom(
+          minimumSize: const Size.square(_canvasButtonSize),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: onPressed,
       ),
     );
   }
@@ -1307,22 +1314,26 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   /// スケールバーをタップしたとき: 変更できないことと、選び直しの手段を示す
   Future<void> _showScaleLockedDialog() async {
     final canRechoose = widget.fixedScaleBarDistance == null;
-    final rechoose = await showDialog<bool>(
+    final scaleLabel = CanvasScale.format(_scaleBarDistanceMeters);
+    final rechoose = await showAdaptiveDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('スケール ${CanvasScale.format(_scaleBarDistanceMeters)}'),
+      builder: (dialogContext) => AlertDialog.adaptive(
+        title: Text(canRechoose ? 'スケールを選び直しますか？' : 'スケールは変更できません'),
         content: Text(canRechoose
-            ? '制作中は変更できません。\n選び直すと、最初から作り直しになります。'
-            : 'このキャンバスのスケールは変更できません。'),
+            ? 'このキャンバスのスケールは $scaleLabel です。制作中は変更できません。\n'
+                '選び直すと、最初から作り直しになります。'
+            : 'このキャンバスのスケールは $scaleLabel です。'),
         actions: [
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '閉じる',
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('閉じる'),
           ),
           if (canRechoose)
-            TextButton(
+            adaptiveDialogAction(
+              context: dialogContext,
+              label: '選び直す',
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('選び直す'),
             ),
         ],
       ),
@@ -1355,27 +1366,31 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   /// キャンセルされた場合や保存に失敗した場合は、キャンバスに留まる。
   Future<void> _leaveCanvas({bool keepGuideImage = false}) async {
     if (selectedTrajectories.isNotEmpty) {
-      final choice = await showDialog<String>(
+      final choice = await showAdaptiveDialog<String>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
+        builder: (dialogContext) => AlertDialog.adaptive(
           title: const Text('下書きを保存しますか？'),
           content: const Text('保存しないと、今の配置は失われます。'),
-          // 選択肢は右に寄せず、ダイアログの幅いっぱいに均等に並べる
+          // 選択肢は右に寄せず、ダイアログの幅いっぱいに均等に並べる（Android）
           actionsAlignment: MainAxisAlignment.spaceEvenly,
           actionsOverflowAlignment: OverflowBarAlignment.center,
           actions: [
-            TextButton(
+            adaptiveDialogAction(
+              context: dialogContext,
+              label: '保存する',
+              isDefault: true,
               onPressed: () => Navigator.pop(dialogContext, 'save'),
-              child: const Text('保存する'),
             ),
-            TextButton(
+            adaptiveDialogAction(
+              context: dialogContext,
+              label: '保存しない',
+              isDestructive: true,
               onPressed: () => Navigator.pop(dialogContext, 'discard'),
-              style: TextButton.styleFrom(foregroundColor: Colors.red),
-              child: const Text('保存しない'),
             ),
-            TextButton(
+            adaptiveDialogAction(
+              context: dialogContext,
+              label: 'キャンセル',
               onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('キャンセル'),
             ),
           ],
         ),
@@ -1396,82 +1411,172 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     }
   }
 
-  /// レイヤーパネルを構築（右側オーバーレイ）
-  Widget _buildLayerPanel() {
-    return Container(
-      width: 80,
-      constraints: const BoxConstraints(maxHeight: 220),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.95),
-        borderRadius: BorderRadius.circular(8),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.15),
-            blurRadius: 6,
-            offset: const Offset(-2, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 4),
-            child: Text(
-              'レイヤー',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.bold,
-                color: Colors.black87,
-              ),
+  /// 下絵の設定のパネル（右上の下絵のボタンの下に出す）
+  Widget _buildGuideImagePanel() {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Material(
+      color: colorScheme.surface,
+      elevation: 3,
+      borderRadius: BorderRadius.circular(AppRadius.medium),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.sm),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 下絵の画像を選ぶボタン
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton.icon(
+                  icon: Icon(
+                    _guideImage != null
+                        ? Icons.image_rounded
+                        : Icons.add_photo_alternate_rounded,
+                    size: 20,
+                  ),
+                  label: Text(_guideImage != null ? '変更' : '画像を選択'),
+                  onPressed: _pickGuideImage,
+                ),
+                // 表示・非表示の切り替え（画像を設定しているときだけ）
+                if (_guideImage != null)
+                  IconButton(
+                    icon: const Icon(Icons.visibility_off_rounded),
+                    selectedIcon: const Icon(Icons.visibility_rounded),
+                    isSelected: _guideImageVisible,
+                    tooltip: _guideImageVisible ? '非表示にする' : '表示する',
+                    onPressed: _toggleGuideImageVisibility,
+                  ),
+              ],
             ),
-          ),
-          const Divider(height: 1, thickness: 1),
-          Flexible(
-            child: selectedTrajectories.isEmpty
-                ? const Padding(
-                    padding: EdgeInsets.all(6),
-                    child: Text(
-                      '軌跡なし',
-                      style: TextStyle(fontSize: 9, color: Colors.grey),
-                    ),
-                  )
-                : ReorderableListView.builder(
-                    shrinkWrap: true,
-                    physics: const ClampingScrollPhysics(),
-                    buildDefaultDragHandles: false,
-                    padding: EdgeInsets.zero,
-                    itemCount: selectedTrajectories.length,
-                    onReorder: (oldIndex, newIndex) {
+            // 不透明度と、位置・サイズの固定（画像を設定しているときだけ）
+            if (_guideImage != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                '不透明度',
+                style: textTheme.bodySmall
+                    ?.copyWith(color: colorScheme.onSurfaceVariant),
+              ),
+              SizedBox(
+                width: 150,
+                child: Slider.adaptive(
+                  value: _guideImageOpacity,
+                  min: 0.1,
+                  max: 1.0,
+                  divisions: 9,
+                  label: '${(_guideImageOpacity * 100).toInt()}%',
+                  onChanged: (value) {
+                    setState(() {
+                      _guideImageOpacity = value;
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    _guideImageLocked
+                        ? Icons.lock_rounded
+                        : Icons.lock_open_rounded,
+                    size: 20,
+                    color: _guideImageLocked
+                        ? colorScheme.primary
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: AppSpacing.xs),
+                  const Text('位置・サイズ固定'),
+                  Switch.adaptive(
+                    value: _guideImageLocked,
+                    onChanged: (value) {
                       setState(() {
-                        final displayList =
-                            selectedTrajectories.reversed.toList();
-                        if (oldIndex < newIndex) newIndex--;
-                        final item = displayList.removeAt(oldIndex);
-                        displayList.insert(newIndex, item);
-                        selectedTrajectories = displayList.reversed.toList();
+                        _guideImageLocked = value;
                       });
                     },
-                    itemBuilder: (context, panelIndex) {
-                      final arrayIndex =
-                          selectedTrajectories.length - 1 - panelIndex;
-                      final traj = selectedTrajectories[arrayIndex];
-                      final isSelected = selectedItem == traj;
-                      return ReorderableDelayedDragStartListener(
-                        key: ValueKey(traj),
-                        index: panelIndex,
-                        child: _buildLayerItem(traj, isSelected),
-                      );
-                    },
                   ),
-          ),
-        ],
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// レイヤーパネルを構築（右側オーバーレイ）
+  Widget _buildLayerPanel() {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Material(
+      color: colorScheme.surface,
+      elevation: 3,
+      borderRadius: BorderRadius.circular(AppRadius.medium),
+      clipBehavior: Clip.antiAlias,
+      child: Container(
+        width: 80,
+        constraints: const BoxConstraints(maxHeight: 220),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+              child: Text('レイヤー', style: textTheme.labelSmall),
+            ),
+            const Divider(height: 1, thickness: 1),
+            Flexible(
+              child: selectedTrajectories.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(AppSpacing.sm),
+                      child: Text(
+                        '軌跡なし',
+                        style: textTheme.labelSmall
+                            ?.copyWith(color: colorScheme.onSurfaceVariant),
+                      ),
+                    )
+                  : ReorderableListView.builder(
+                      shrinkWrap: true,
+                      physics: const ClampingScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      padding: EdgeInsets.zero,
+                      itemCount: selectedTrajectories.length,
+                      onReorder: (oldIndex, newIndex) {
+                        setState(() {
+                          final displayList =
+                              selectedTrajectories.reversed.toList();
+                          if (oldIndex < newIndex) newIndex--;
+                          final item = displayList.removeAt(oldIndex);
+                          displayList.insert(newIndex, item);
+                          selectedTrajectories = displayList.reversed.toList();
+                        });
+                      },
+                      itemBuilder: (context, panelIndex) {
+                        final arrayIndex =
+                            selectedTrajectories.length - 1 - panelIndex;
+                        final traj = selectedTrajectories[arrayIndex];
+                        final isSelected = selectedItem == traj;
+                        return ReorderableDelayedDragStartListener(
+                          key: ValueKey(traj),
+                          index: panelIndex,
+                          child: _buildLayerItem(traj, isSelected),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
   /// レイヤーパネルの1アイテムを構築
+  ///
+  /// 軌跡は小さなキャンバスとして、キャンバスと同じ背景と軌跡の色で描く。
+  /// 選択中の軌跡は、キャンバスと同じハイライトの色で示す
   Widget _buildLayerItem(TransformablePolyline traj, bool isSelected) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final appColors = context.appColors;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
@@ -1482,14 +1587,18 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         });
       },
       child: Container(
-        color: isSelected ? Colors.red.withOpacity(0.08) : Colors.transparent,
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+        color: isSelected
+            ? appColors.strokeHighlight.withValues(alpha: 0.08)
+            : null,
+        padding: const EdgeInsets.all(AppSpacing.xs),
         child: Container(
           decoration: BoxDecoration(
-            color: Colors.grey[100],
-            borderRadius: BorderRadius.circular(4),
+            color: appColors.canvasBackground,
+            borderRadius: BorderRadius.circular(AppRadius.small),
             border: Border.all(
-              color: isSelected ? Colors.red : Colors.grey[300]!,
+              color: isSelected
+                  ? appColors.strokeHighlight
+                  : colorScheme.outlineVariant,
               width: isSelected ? 1.5 : 1.0,
             ),
           ),
@@ -1503,7 +1612,9 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                 maxLat: traj.maxLat,
                 minLon: traj.minLon,
                 maxLon: traj.maxLon,
-                color: isSelected ? Colors.red : Colors.blue,
+                color: isSelected
+                    ? appColors.strokeHighlight
+                    : appColors.strokeNormal,
                 strokeWidth: 2.0,
               ),
             ),
@@ -1531,6 +1642,9 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   @override
   Widget build(BuildContext context) {
     _notifyCanvasOpen();
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final appColors = context.appColors;
     double screenWidth = MediaQuery.of(context).size.width;
 
     final double expandedTouchArea = trajectorySize * 1.5; // 回転時の角もカバーできるように拡大
@@ -1559,6 +1673,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         actions: [
           PopupMenuButton<String>(
             key: _menuButtonKey,
+            tooltip: 'メニュー',
             onSelected: (value) {
               if (value == 'save') {
                 _saveArtwork(); // 作品の保存
@@ -1587,13 +1702,13 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       ),
       body: Column(
         children: [
-          // \u4e0a\u90e8: \u30ad\u30e3\u30f3\u30d0\u30b9\u90e8\u5206
+          // 上部: キャンバス部分
           Expanded(
             child: Stack(
               children: [
                 Container(
                   width: screenWidth,
-                  color: Colors.grey[200],
+                  color: appColors.canvasBackground,
                   child: DragTarget<Map<String, dynamic>>(
                     onAcceptWithDetails: (details) {
                       // ドロップされた軌跡データを受け取る
@@ -1662,7 +1777,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                           key: _boundaryKey,
                           child: Stack(
                             children: [
-                              // ガイド画像レイヤー（移動・拡大縮小可能、固定可能、表示・非表示切り替え可能）
+                              // 下絵のレイヤー（移動・拡大縮小可能、固定可能、表示・非表示切り替え可能）
                               if (_guideImage != null && _guideImageVisible)
                                 Positioned.fill(
                                   child: GestureDetector(
@@ -1787,8 +1902,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                                 border: selectedItem == item
                                                     ? Border.all(
                                                         color: isRotating
-                                                            ? Colors.orange
-                                                            : Colors.red,
+                                                            ? appColors
+                                                                .strokeRotating
+                                                            : appColors
+                                                                .strokeHighlight,
                                                         width: 2.0,
                                                       )
                                                     : null,
@@ -1796,32 +1913,23 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                               child: Transform.scale(
                                                 scale: item.scale,
                                                 alignment: Alignment.center,
-                                                child: Stack(
-                                                  children: [
-                                                    CustomPaint(
-                                                      size: Size(trajectorySize,
-                                                          trajectorySize),
-                                                      painter: PolylinePainter(
-                                                        positions:
-                                                            item.polyline,
-                                                        minLat: item.minLat,
-                                                        maxLat: item.maxLat,
-                                                        minLon: item.minLon,
-                                                        maxLon: item.maxLon,
-                                                        strokeWidth:
-                                                            4.0 / item.scale,
-                                                        color: isSelected
-                                                            ? Colors.red
-                                                            : Colors.blue,
-                                                      ),
-                                                    ),
-                                                    // デバッグ: タップ領域を視覚化
-                                                    Positioned.fill(
-                                                      child: CustomPaint(
-                                                          //  painter: DebugBoundsPainter(), // デバッグ用ペインター
-                                                          ),
-                                                    ),
-                                                  ],
+                                                child: CustomPaint(
+                                                  size: Size(trajectorySize,
+                                                      trajectorySize),
+                                                  painter: PolylinePainter(
+                                                    positions: item.polyline,
+                                                    minLat: item.minLat,
+                                                    maxLat: item.maxLat,
+                                                    minLon: item.minLon,
+                                                    maxLon: item.maxLon,
+                                                    strokeWidth:
+                                                        4.0 / item.scale,
+                                                    color: isSelected
+                                                        ? appColors
+                                                            .strokeHighlight
+                                                        : appColors
+                                                            .strokeNormal,
+                                                  ),
                                                 ),
                                               ),
                                             ),
@@ -1845,16 +1953,24 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                                   expandedTouchArea / 2;
                                               final double centerY =
                                                   expandedTouchArea / 2;
-                                              // ハンドル位置（アイコンサイズを考慮してオフセット）
-                                              final double handleSize = 28.0;
+                                              // ハンドルの中心が赤枠の角に来るよう、触れる範囲の半分だけずらす。
+                                              // 見た目は 28 の円、指で触れる範囲は 48 にする
+                                              const double handleSize = 28.0;
+                                              const double handleHitSize =
+                                                  _canvasButtonSize;
                                               final double handleX = centerX +
                                                   radius *
                                                       math.cos(handleAngle) -
-                                                  handleSize / 2;
+                                                  handleHitSize / 2;
                                               final double handleY = centerY +
                                                   radius *
                                                       math.sin(handleAngle) -
-                                                  handleSize / 2;
+                                                  handleHitSize / 2;
+                                              final Color handleColor =
+                                                  isRotating
+                                                      ? appColors.strokeRotating
+                                                      : appColors
+                                                          .strokeHighlight;
 
                                               return Positioned(
                                                 left: handleX,
@@ -1868,18 +1984,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                                         Offset(
                                                             centerX, centerY);
                                                     final Offset touchOffset =
-                                                        Offset(
-                                                      handleX +
-                                                          handleSize / 2 +
-                                                          details.localPosition
-                                                              .dx -
-                                                          handleSize / 2,
-                                                      handleY +
-                                                          handleSize / 2 +
-                                                          details.localPosition
-                                                              .dy -
-                                                          handleSize / 2,
-                                                    );
+                                                        Offset(handleX,
+                                                                handleY) +
+                                                            details
+                                                                .localPosition;
                                                     _rotationStartAngle =
                                                         math.atan2(
                                                       touchOffset.dy -
@@ -1975,34 +2083,29 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                                           item.rotation;
                                                     });
                                                   },
-                                                  child: Container(
-                                                    width: handleSize,
-                                                    height: handleSize,
-                                                    decoration: BoxDecoration(
-                                                      color: Colors.white,
-                                                      shape: BoxShape.circle,
-                                                      border: Border.all(
-                                                        color: isRotating
-                                                            ? Colors.orange
-                                                            : Colors.red,
-                                                        width: 2.0,
-                                                      ),
-                                                      boxShadow: [
-                                                        BoxShadow(
-                                                          color: Colors.black
-                                                              .withOpacity(0.3),
-                                                          blurRadius: 4,
-                                                          offset: const Offset(
-                                                              0, 2),
+                                                  child: SizedBox.square(
+                                                    dimension: handleHitSize,
+                                                    child: Center(
+                                                      child: Material(
+                                                        color:
+                                                            colorScheme.surface,
+                                                        elevation: 3,
+                                                        shape: CircleBorder(
+                                                          side: BorderSide(
+                                                            color: handleColor,
+                                                            width: 2.0,
+                                                          ),
                                                         ),
-                                                      ],
-                                                    ),
-                                                    child: Icon(
-                                                      Icons.rotate_right,
-                                                      size: 18,
-                                                      color: isRotating
-                                                          ? Colors.orange
-                                                          : Colors.red,
+                                                        child: SizedBox.square(
+                                                          dimension: handleSize,
+                                                          child: Icon(
+                                                            Icons
+                                                                .rotate_right_rounded,
+                                                            size: 18,
+                                                            color: handleColor,
+                                                          ),
+                                                        ),
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
@@ -2037,27 +2140,36 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                         });
                       },
                       child: CustomPaint(
-                        painter: _RouteSketchPainter(_routeSketchStrokes),
+                        painter: _RouteSketchPainter(
+                          _routeSketchStrokes,
+                          lineColor: appColors.routeSketch,
+                          startColor: appColors.routeSketchStart,
+                          endColor: appColors.routeSketchEnd,
+                        ),
                         size: Size.infinite,
                       ),
                     ),
                   ),
-                // 削除ボタンの表示
+                // 選んだ軌跡をキャンバスから外すボタン（外した軌跡は一覧に戻る）
                 if (selectedItem != null && !_isRouteSketchMode)
                   Align(
                     alignment: Alignment.bottomCenter,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8.0),
-                      child: IconButton(
-                        icon: Icon(Icons.delete, size: 30, color: Colors.red),
+                      padding:
+                          const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+                      child: _buildCanvasButton(
+                        icon: Icons.delete_rounded,
+                        tooltip: 'キャンバスから外す',
+                        backgroundColor: colorScheme.errorContainer,
+                        foregroundColor: colorScheme.onErrorContainer,
                         onPressed: _removeSelectedTrajectory,
                       ),
                     ),
                   ),
                 // スケールバー（常時表示、画面左上）。制作中は変更できない
                 Positioned(
-                  top: 8,
-                  left: 8,
+                  top: AppSpacing.sm,
+                  left: AppSpacing.sm,
                   child: Container(
                     key: _scaleBarKey,
                     child: CanvasScaleBar(
@@ -2066,285 +2178,87 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                     ),
                   ),
                 ),
-                // ガイド画像コントロールUI（スケールバーの下）- メニューから有効化された場合のみ表示
-                if (_showGuideImageControl && !_isRouteSketchMode)
-                  Positioned(
-                    top: 60,
-                    left: 8,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // トグルボタン
-                        Container(
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.9),
-                            borderRadius: BorderRadius.circular(8),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.1),
-                                blurRadius: 4,
-                                offset: const Offset(0, 2),
-                              ),
-                            ],
-                          ),
-                          child: IconButton(
-                            icon: Icon(
-                              _showGuideImagePanel
-                                  ? Icons.expand_less
-                                  : Icons.add_photo_alternate,
-                              color: _guideImage != null
-                                  ? Colors.blue
-                                  : Colors.grey[700],
-                            ),
-                            tooltip:
-                                _showGuideImagePanel ? 'パネルを閉じる' : 'ガイド画像設定',
-                            onPressed: () {
-                              setState(() {
-                                _showGuideImagePanel = !_showGuideImagePanel;
-                              });
-                            },
-                          ),
-                        ),
-                        // コントロールパネル（トグルで表示・非表示）
-                        if (_showGuideImagePanel)
-                          Container(
-                            margin: const EdgeInsets.only(top: 8),
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.9),
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.1),
-                                  blurRadius: 4,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                // ガイド画像選択ボタン
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    TextButton.icon(
-                                      icon: Icon(
-                                        _guideImage != null
-                                            ? Icons.image
-                                            : Icons.add_photo_alternate,
-                                        size: 20,
-                                      ),
-                                      label: Text(
-                                          _guideImage != null ? '変更' : '画像を選択'),
-                                      onPressed: _pickGuideImage,
-                                    ),
-                                    // 表示・非表示切り替えボタン（画像が設定されている場合のみ）
-                                    if (_guideImage != null)
-                                      IconButton(
-                                        icon: Icon(
-                                          _guideImageVisible
-                                              ? Icons.visibility
-                                              : Icons.visibility_off,
-                                          size: 20,
-                                          color: _guideImageVisible
-                                              ? Colors.blue
-                                              : Colors.grey,
-                                        ),
-                                        tooltip: _guideImageVisible
-                                            ? '非表示にする'
-                                            : '表示する',
-                                        onPressed: _toggleGuideImageVisibility,
-                                      ),
-                                  ],
-                                ),
-                                // 不透明度スライダー（ガイド画像が設定されている場合のみ表示）
-                                if (_guideImage != null) ...[
-                                  const SizedBox(height: 8),
-                                  const Text(
-                                    '不透明度',
-                                    style: TextStyle(
-                                        fontSize: 12, color: Colors.grey),
-                                  ),
-                                  SizedBox(
-                                    width: 150,
-                                    child: Slider(
-                                      value: _guideImageOpacity,
-                                      min: 0.1,
-                                      max: 1.0,
-                                      divisions: 9,
-                                      label:
-                                          '${(_guideImageOpacity * 100).toInt()}%',
-                                      onChanged: (value) {
-                                        setState(() {
-                                          _guideImageOpacity = value;
-                                        });
-                                      },
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  // 位置・サイズ固定トグルボタン
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        _guideImageLocked
-                                            ? Icons.lock
-                                            : Icons.lock_open,
-                                        size: 18,
-                                        color: _guideImageLocked
-                                            ? Colors.orange
-                                            : Colors.grey,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      const Text('位置・サイズ固定'),
-                                      Switch(
-                                        value: _guideImageLocked,
-                                        onChanged: (value) {
-                                          setState(() {
-                                            _guideImageLocked = value;
-                                          });
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                // \u53f3\u4e0a\u30dc\u30bf\u30f3\u7fa4\uff08\u30ac\u30a4\u30c9\u753b\u50cf\u8a2d\u5b9a\u30fb\u30eb\u30fc\u30c8\u63d0\u6848\u30fb\u30ec\u30a4\u30e4\u30fc\uff09
+                // 右上のボタン（下絵の設定・ルート提案・レイヤー）
                 if (!_isRouteSketchMode)
                   Positioned(
-                    top: 8,
-                    right: 8,
+                    top: AppSpacing.sm,
+                    right: AppSpacing.sm,
                     child: Row(
                       key: _rightButtonsKey,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        // \u30ac\u30a4\u30c9\u753b\u50cf\u8a2d\u5b9a\u30dc\u30bf\u30f3
-                        GestureDetector(
-                          onTap: () {
+                        _buildCanvasButton(
+                          icon: Icons.add_photo_alternate_rounded,
+                          tooltip: '下絵の設定',
+                          isSelected: _showGuideImagePanel,
+                          onPressed: () {
                             setState(() {
-                              _showGuideImageControl = !_showGuideImageControl;
-                              if (_showGuideImageControl) {
-                                _showGuideImagePanel = true;
-                              }
+                              _showGuideImagePanel = !_showGuideImagePanel;
+                              // 同じ場所に出すので、レイヤーのパネルは閉じる
+                              if (_showGuideImagePanel) _showLayerPanel = false;
                             });
                           },
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.9),
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.1),
-                                  blurRadius: 4,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            padding: const EdgeInsets.all(8),
-                            child: Icon(
-                              Icons.add_photo_alternate,
-                              size: 22,
-                              color: _showGuideImageControl
-                                  ? Colors.blue
-                                  : Colors.grey[700],
-                            ),
-                          ),
                         ),
-                        const SizedBox(width: 8),
-                        // \u30eb\u30fc\u30c8\u63d0\u6848\u30dc\u30bf\u30f3
-                        GestureDetector(
-                          onTap: _enterRouteSketchMode,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.9),
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.1),
-                                  blurRadius: 4,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            padding: const EdgeInsets.all(8),
-                            child: Icon(
-                              Icons.route,
-                              size: 22,
-                              color: Colors.grey[700],
-                            ),
-                          ),
+                        const SizedBox(width: AppSpacing.sm),
+                        _buildCanvasButton(
+                          icon: Icons.route_rounded,
+                          tooltip: 'ルートを提案',
+                          onPressed: _enterRouteSketchMode,
                         ),
-                        const SizedBox(width: 8),
-                        // \u30ec\u30a4\u30e4\u30fc\u30dc\u30bf\u30f3
-                        GestureDetector(
-                          onTap: () {
+                        const SizedBox(width: AppSpacing.sm),
+                        _buildCanvasButton(
+                          icon: Icons.layers_rounded,
+                          tooltip: 'レイヤー',
+                          isSelected: _showLayerPanel,
+                          onPressed: () {
                             setState(() {
                               _showLayerPanel = !_showLayerPanel;
+                              // 同じ場所に出すので、下絵のパネルは閉じる
+                              if (_showLayerPanel) _showGuideImagePanel = false;
                             });
                           },
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.9),
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.1),
-                                  blurRadius: 4,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ],
-                            ),
-                            padding: const EdgeInsets.all(8),
-                            child: Icon(
-                              Icons.layers,
-                              size: 22,
-                              color: _showLayerPanel
-                                  ? Colors.blue
-                                  : Colors.grey[700],
-                            ),
-                          ),
                         ),
                       ],
                     ),
                   ),
-                // \u30ec\u30a4\u30e4\u30fc\u30d1\u30cd\u30eb\uff08\u53f3\u5074\u30aa\u30fc\u30d0\u30fc\u30ec\u30a4\uff09
+                // 右上のボタンの下のパネル（下絵の設定・レイヤー）。
+                // 同じ場所に出すので、どちらか一方だけを開く
+                if (_showGuideImagePanel && !_isRouteSketchMode)
+                  Positioned(
+                    top: AppSpacing.sm * 2 + _canvasButtonSize,
+                    right: AppSpacing.sm,
+                    child: _buildGuideImagePanel(),
+                  ),
                 if (_showLayerPanel && !_isRouteSketchMode)
                   Positioned(
-                    top: 48,
-                    right: 8,
+                    top: AppSpacing.sm * 2 + _canvasButtonSize,
+                    right: AppSpacing.sm,
                     child: _buildLayerPanel(),
                   ),
-                // スケッチモード表示バッジ（スケールバーと重ならないよう右上）
+                // スケッチ中であることの表示（スケールバーと重ならないよう右上）
                 if (_isRouteSketchMode)
                   Positioned(
-                    top: 8,
-                    right: 8,
+                    top: AppSpacing.sm,
+                    right: AppSpacing.sm,
                     child: IgnorePointer(
                       child: Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 6),
+                            horizontal: AppSpacing.md, vertical: AppSpacing.xs),
                         decoration: BoxDecoration(
-                          color: Colors.orange[700],
-                          borderRadius: BorderRadius.circular(16),
+                          color: colorScheme.tertiaryContainer,
+                          borderRadius: BorderRadius.circular(AppRadius.small),
                         ),
-                        child: const Row(
+                        child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.edit, color: Colors.white, size: 16),
-                            SizedBox(width: 4),
+                            Icon(Icons.edit_rounded,
+                                size: 20,
+                                color: colorScheme.onTertiaryContainer),
+                            const SizedBox(width: AppSpacing.xs),
                             Text(
                               'スケッチモード',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
+                              style: textTheme.labelLarge?.copyWith(
+                                  color: colorScheme.onTertiaryContainer),
                             ),
                           ],
                         ),
@@ -2374,23 +2288,21 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   /// 高さはここだけで決め、中身は与えられた高さに収める。中身ごとに高さが変わると
   /// キャンバス領域が伸び縮みし、表示を切り替えるたびにキャンバスがずれるため。
   /// 制作ホームでのキャンバスの大きさの計算（_buildHome）も、この高さを前提にしている。
+  ///
+  /// 画面に置く面なので影は付けず、キャンバスとは面の色の違いで分ける。
+  /// 中のボタンを押したときの波紋が見えるよう、Material を面にする
   Widget _buildBottomPanel({required Widget child}) {
     final bottomPadding = MediaQuery.of(context).padding.bottom;
-    return Container(
+    return Material(
       key: _trajectoryListKey,
-      height: _bottomPanelHeight + bottomPadding,
-      padding: EdgeInsets.only(bottom: bottomPadding),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.1),
-            blurRadius: 4,
-            offset: const Offset(0, -2),
-          ),
-        ],
+      color: Theme.of(context).colorScheme.surface,
+      child: SizedBox(
+        height: _bottomPanelHeight + bottomPadding,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: bottomPadding),
+          child: child,
+        ),
       ),
-      child: child,
     );
   }
 
@@ -2417,7 +2329,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   Widget _buildHome() {
     // 推奨スケールは手持ちの軌跡から求めるため、読み込みを待つ
     if (_isTrajectoryListLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: CircularProgressIndicator.adaptive());
     }
 
     final trajectories = _availableTrajectories()
@@ -2457,7 +2369,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   /// 画面下部に表示する軌跡リストを構築（高さは _buildBottomPanel が決める）
   Widget _buildTrajectoryList() {
     if (_isTrajectoryListLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: CircularProgressIndicator.adaptive());
     }
 
     final allTrajectories = _availableTrajectories();
@@ -2484,37 +2396,34 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         .where((t) => t['fit'] == TrajectoryFit.tooSmall)
         .length;
 
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final appColors = context.appColors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding:
-              const EdgeInsets.only(left: 12, right: 12, top: 8, bottom: 4),
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md, AppSpacing.sm, AppSpacing.md, AppSpacing.xs),
           child: Row(
             children: [
               Expanded(
                 child: Text(
                   '軌跡をドラッグしてキャンバスに配置',
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Colors.grey[600],
-                    fontWeight: FontWeight.w500,
-                  ),
+                  style: textTheme.labelMedium
+                      ?.copyWith(color: colorScheme.onSurfaceVariant),
                 ),
               ),
               // 現在のスケールでは使いにくい軌跡の本数（タイルのバッジと対応）
               if (tooLargeCount > 0 || tooSmallCount > 0)
                 Text(
                   [
-                    if (tooLargeCount > 0) '大きすぎ $tooLargeCount本',
-                    if (tooSmallCount > 0) '小さすぎ $tooSmallCount本',
+                    if (tooLargeCount > 0) '大きすぎ $tooLargeCount 本',
+                    if (tooSmallCount > 0) '小さすぎ $tooSmallCount 本',
                   ].join('・'),
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Colors.orange[800],
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style:
+                      textTheme.labelSmall?.copyWith(color: appColors.warning),
                 ),
             ],
           ),
@@ -2522,7 +2431,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         Expanded(
           child: ListView.builder(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
             itemCount: allTrajectories.length,
             itemBuilder: (context, index) {
               final trajectory = allTrajectories[index];
@@ -2536,7 +2445,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                   _buildTrajectoryTile(positions, date, fit: fit);
 
               return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
                 child: LongPressDraggable<Map<String, dynamic>>(
                   data: {
                     'positions': positions,
@@ -2556,7 +2465,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                           positions: positions,
                           boxSide: boxSide,
                           strokeWidth: 4.0,
-                          color: Colors.red,
+                          color: appColors.strokeHighlight,
                         ),
                       ),
                     ),
@@ -2586,15 +2495,18 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   /// 薄く表示してバッジを付ける
   Widget _buildTrajectoryTile(List<Position> positions, String date,
       {TrajectoryFit fit = TrajectoryFit.usable}) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final appColors = context.appColors;
     final bool unusable = fit != TrajectoryFit.usable;
     return Container(
       width: 70,
       height: 85,
       decoration: BoxDecoration(
-        color: Colors.grey[100],
-        borderRadius: BorderRadius.circular(8),
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(AppRadius.small),
         border: Border.all(
-            color: unusable ? Colors.orange[300]! : Colors.grey[300]!),
+            color: unusable ? appColors.warning : colorScheme.outlineVariant),
       ),
       child: Stack(
         children: [
@@ -2619,36 +2531,35 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                       maxLon: positions
                           .map((p) => p.longitude)
                           .reduce((a, b) => a > b ? a : b),
+                      color: appColors.strokeNormal,
                     ),
                   ),
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
                 child: Text(
                   date.substring(5), // MM/dd のみ表示
-                  style: TextStyle(fontSize: 10, color: Colors.grey[600]),
+                  style: textTheme.labelSmall
+                      ?.copyWith(color: colorScheme.onSurfaceVariant),
                 ),
               ),
             ],
           ),
           if (unusable)
             Positioned(
-              top: 3,
-              right: 3,
+              top: AppSpacing.xs,
+              right: AppSpacing.xs,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
                 decoration: BoxDecoration(
-                  color: Colors.orange[700],
-                  borderRadius: BorderRadius.circular(6),
+                  color: appColors.warningContainer,
+                  borderRadius: BorderRadius.circular(AppRadius.small),
                 ),
                 child: Text(
                   fit == TrajectoryFit.tooLarge ? '大きすぎ' : '小さすぎ',
-                  style: const TextStyle(
-                    fontSize: 8,
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: textTheme.labelSmall
+                      ?.copyWith(color: appColors.onWarningContainer),
                 ),
               ),
             ),
@@ -2657,7 +2568,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     );
   }
 
-  /// \u8ecc\u8de1\u306e\u5730\u56f3\u60c5\u5831\u3092\u30dd\u30c3\u30d7\u30a2\u30c3\u30d7\u3067\u8868\u793a\u3059\u308b\u30c0\u30a4\u30a2\u30ed\u30b0
+  /// 軌跡の地図情報をポップアップで表示するダイアログ
   void _showTrajectoryMapDialog(
     BuildContext context,
     List<Position> positions,
@@ -2666,7 +2577,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   ) {
     if (positions.isEmpty) return;
 
-    // \u8ecc\u8de1\u306e\u5883\u754c\u3092\u8a08\u7b97
+    // 軌跡の境界を計算
     final double minLat =
         positions.map((p) => p.latitude).reduce((a, b) => a < b ? a : b);
     final double maxLat =
@@ -2676,16 +2587,16 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     final double maxLng =
         positions.map((p) => p.longitude).reduce((a, b) => a > b ? a : b);
 
-    // \u4e2d\u5fc3\u5ea7\u6a19\u3092\u8a08\u7b97
+    // 中心座標を計算
     final double centerLat = (minLat + maxLat) / 2;
     final double centerLng = (minLng + maxLng) / 2;
 
-    // \u9069\u5207\u306a\u30ba\u30fc\u30e0\u30ec\u30d9\u30eb\u3092\u8a08\u7b97
+    // 適切なズームレベルを計算
     final double latDelta = maxLat - minLat;
     final double lngDelta = maxLng - minLng;
     final double maxDelta = math.max(latDelta, lngDelta);
 
-    // \u30ba\u30fc\u30e0\u30ec\u30d9\u30eb\u306e\u8a08\u7b97\uff08\u5927\u307e\u304b\u306a\u76ee\u5b89\uff09
+    // ズームレベルの計算（大まかな目安）
     double zoomLevel = 15.0;
     if (maxDelta > 0.1) {
       zoomLevel = 10.0;
@@ -2699,12 +2610,12 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       zoomLevel = 16.0;
     }
 
-    // \u30dd\u30ea\u30e9\u30a4\u30f3\u3092\u4f5c\u6210
+    // ポリラインを作成
     final polyline = gmaps.Polyline(
       polylineId: const gmaps.PolylineId('trajectory'),
       points:
           positions.map((p) => gmaps.LatLng(p.latitude, p.longitude)).toList(),
-      color: Colors.blue,
+      color: context.appColors.strokeNormal,
       width: 4,
     );
 
@@ -2732,23 +2643,26 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       );
     }
 
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    // 今のスケールで使いにくい軌跡は、注意の色で知らせる
+    final Color fitColor =
+        unusable ? context.appColors.warning : colorScheme.onSurfaceVariant;
+
     showDialog(
       context: context,
       builder: (dialogContext) => Dialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-        ),
         child: Container(
           width: MediaQuery.of(context).size.width * 0.9,
           height: MediaQuery.of(context).size.height * 0.5,
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(AppSpacing.lg),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // \u5730\u56f3
+              // 地図
               Expanded(
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(AppRadius.medium),
                   child: gmaps.GoogleMap(
                     initialCameraPosition: gmaps.CameraPosition(
                       target: gmaps.LatLng(centerLat, centerLng),
@@ -2765,7 +2679,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                     tiltGesturesEnabled: false,
                     mapType: gmaps.MapType.normal,
                     onMapCreated: (controller) {
-                      // \u5730\u56f3\u304c\u4f5c\u6210\u3055\u308c\u305f\u3089\u30dd\u30ea\u30e9\u30a4\u30f3\u304c\u898b\u3048\u308b\u3088\u3046\u306b\u30ab\u30e1\u30e9\u3092\u8abf\u6574
+                      // 地図が作成されたらポリラインが見えるようにカメラを調整
                       Future.delayed(const Duration(milliseconds: 300), () {
                         if (positions.length >= 2) {
                           controller.moveCamera(
@@ -2785,55 +2699,52 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
-              // \u60c5\u5831\u8868\u793a
+              const SizedBox(height: AppSpacing.md),
+              // 情報表示
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  // \u7dcf\u8ddd\u96e2
+                  // 総距離
                   Row(
                     children: [
-                      Icon(Icons.straighten, size: 16, color: Colors.grey[700]),
-                      const SizedBox(width: 4),
+                      Icon(Icons.straighten_rounded,
+                          size: 20, color: colorScheme.onSurfaceVariant),
+                      const SizedBox(width: AppSpacing.xs),
                       Text(
-                        totalDistance >= 1000
-                            ? '${(totalDistance / 1000).toStringAsFixed(2)} km'
-                            : '${totalDistance.toStringAsFixed(0)} m',
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: Colors.grey[700],
-                        ),
+                        formatDistanceKm(totalDistance / 1000),
+                        style: textTheme.bodyMedium
+                            ?.copyWith(color: colorScheme.onSurfaceVariant),
                       ),
                     ],
                   ),
-                  // \u8a18\u9332\u65e5\u6642
+                  // 記録日時
                   Row(
                     children: [
-                      Icon(Icons.calendar_today,
-                          size: 16, color: Colors.grey[700]),
-                      const SizedBox(width: 4),
+                      Icon(Icons.calendar_today_rounded,
+                          size: 20, color: colorScheme.onSurfaceVariant),
+                      const SizedBox(width: AppSpacing.xs),
                       Text(
                         date,
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: Colors.grey[700],
-                        ),
+                        style: textTheme.bodyMedium
+                            ?.copyWith(color: colorScheme.onSurfaceVariant),
                       ),
                     ],
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: AppSpacing.sm),
               // 現在のスケールでキャンバスに置いたときの大きさ
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(
-                    unusable ? Icons.warning_amber : Icons.aspect_ratio,
-                    size: 16,
-                    color: unusable ? Colors.orange[800] : Colors.grey[700],
+                    unusable
+                        ? Icons.warning_amber_rounded
+                        : Icons.aspect_ratio_rounded,
+                    size: 20,
+                    color: fitColor,
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: AppSpacing.xs),
                   Expanded(
                     child: Text(
                       switch (fit) {
@@ -2849,21 +2760,18 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                               '約$canvasPercent%の大きさです'
                               '（差し渡し 約$extentLabel）',
                       },
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: unusable ? Colors.orange[800] : Colors.grey[700],
-                      ),
+                      style: textTheme.bodySmall?.copyWith(color: fitColor),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              // \u9589\u3058\u308b\u30dc\u30bf\u30f3
+              const SizedBox(height: AppSpacing.md),
+              // 閉じるボタン
               SizedBox(
                 width: double.infinity,
                 child: TextButton(
                   onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('\u9589\u3058\u308b'),
+                  child: const Text('閉じる'),
                 ),
               ),
             ],
@@ -2908,70 +2816,26 @@ class TransformablePolyline {
             polyline.map((p) => p.longitude).reduce((a, b) => a > b ? a : b);
 }
 
-/// デバッグ用: 軌跡のタップ領域を視覚化するペインター
-class DebugBoundsPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.cyan.withOpacity(0.3)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0;
-
-    // 矩形の枠線を描画
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width, size.height),
-      paint,
-    );
-
-    // コーナーに小さなマーカーを追加
-    final markerPaint = Paint()
-      ..color = Colors.cyan
-      ..style = PaintingStyle.fill;
-
-    final markerSize = 4.0;
-    // 左上
-    canvas.drawCircle(Offset(markerSize, markerSize), markerSize, markerPaint);
-    // 右上
-    canvas.drawCircle(
-        Offset(size.width - markerSize, markerSize), markerSize, markerPaint);
-    // 左下
-    canvas.drawCircle(
-        Offset(markerSize, size.height - markerSize), markerSize, markerPaint);
-    // 右下
-    canvas.drawCircle(Offset(size.width - markerSize, size.height - markerSize),
-        markerSize, markerPaint);
-
-    // 中心を示す十字線
-    final centerX = size.width / 2;
-    final centerY = size.height / 2;
-    const crossSize = 10.0;
-
-    canvas.drawLine(
-      Offset(centerX - crossSize, centerY),
-      Offset(centerX + crossSize, centerY),
-      paint,
-    );
-    canvas.drawLine(
-      Offset(centerX, centerY - crossSize),
-      Offset(centerX, centerY + crossSize),
-      paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(DebugBoundsPainter oldDelegate) => false;
-}
-
-/// ルート提案用スケッチの描画（始点＝現在地を緑、終点を赤で表示）
+/// ルート提案用スケッチの描画（始点＝現在地と、終点に印を付ける）
+///
+/// 色はキャンバスの上の色（作品の色）を受け取る
 class _RouteSketchPainter extends CustomPainter {
   final List<List<Offset>> strokes;
+  final Color lineColor;
+  final Color startColor;
+  final Color endColor;
 
-  _RouteSketchPainter(this.strokes);
+  _RouteSketchPainter(
+    this.strokes, {
+    required this.lineColor,
+    required this.startColor,
+    required this.endColor,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
     final linePaint = Paint()
-      ..color = Colors.orange
+      ..color = lineColor
       ..strokeWidth = 4.0
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
@@ -2988,8 +2852,8 @@ class _RouteSketchPainter extends CustomPainter {
 
     final nonEmpty = strokes.where((s) => s.isNotEmpty);
     if (nonEmpty.isEmpty) return;
-    canvas.drawCircle(nonEmpty.first.first, 7.0, Paint()..color = Colors.green);
-    canvas.drawCircle(nonEmpty.last.last, 7.0, Paint()..color = Colors.red);
+    canvas.drawCircle(nonEmpty.first.first, 7.0, Paint()..color = startColor);
+    canvas.drawCircle(nonEmpty.last.last, 7.0, Paint()..color = endColor);
   }
 
   @override
