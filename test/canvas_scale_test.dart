@@ -128,16 +128,16 @@ void main() {
 
   group('CanvasScale 表示', () {
     test('スケールの表記', () {
-      expect(CanvasScale.format(50), '50m');
-      expect(CanvasScale.format(500), '500m');
-      expect(CanvasScale.format(1000), '1km');
-      expect(CanvasScale.format(1500), '1.5km');
-      expect(CanvasScale.format(10000), '10km');
+      expect(CanvasScale.format(50), '50 m');
+      expect(CanvasScale.format(500), '500 m');
+      expect(CanvasScale.format(1000), '1 km');
+      expect(CanvasScale.format(1500), '1.5 km');
+      expect(CanvasScale.format(10000), '10 km');
     });
 
     test('実測値は目安として丸める', () {
-      expect(CanvasScale.formatApprox(487), '490m');
-      expect(CanvasScale.formatApprox(2437.5), '2.4km');
+      expect(CanvasScale.formatApprox(487), '490 m');
+      expect(CanvasScale.formatApprox(2437.5), '2.4 km');
     });
   });
 }

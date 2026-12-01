@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
 import 'polyline_painter.dart';
+import 'theme/app_colors.dart';
+import 'theme/app_spacing.dart';
 import 'utils/canvas_scale.dart';
 
 /// 軌跡の差し渡し（縦横の長い方、メートル）
@@ -29,6 +31,7 @@ double trajectoryExtentMeters(List<Position> positions) {
 ///
 /// スケールは制作開始時に決まり、制作中は変わらない。
 /// 現在の縮尺が分かるよう表示だけを残し、鍵アイコンで固定を示す。
+/// キャンバスの上に置くため、色はキャンバスの文字の色（作品の色の canvasInk）にする。
 class CanvasScaleBar extends StatelessWidget {
   final double distanceMeters;
 
@@ -43,15 +46,16 @@ class CanvasScaleBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const barColor = Colors.black54;
+    final barColor = context.appColors.canvasInk;
     return Semantics(
       label: 'キャンバスのスケール ${CanvasScale.format(distanceMeters)}（制作中は変更できません）',
       button: onTap != null,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
+        // 押せる範囲が高さ 48 以上になるよう、上下にも余白をとる
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.all(AppSpacing.sm),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -64,7 +68,7 @@ class CanvasScaleBar extends StatelessWidget {
                   Container(
                     width: CanvasScale.barPixelLength,
                     height: 8,
-                    decoration: const BoxDecoration(
+                    decoration: BoxDecoration(
                       border: Border(
                         left: BorderSide(width: 1.5, color: barColor),
                         right: BorderSide(width: 1.5, color: barColor),
@@ -72,21 +76,20 @@ class CanvasScaleBar extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  const Icon(Icons.lock, size: 14, color: Colors.black45),
+                  const SizedBox(width: AppSpacing.xs),
+                  Icon(Icons.lock_rounded, size: 14, color: barColor),
                 ],
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: AppSpacing.xs),
               SizedBox(
                 width: CanvasScale.barPixelLength,
                 child: Center(
                   child: Text(
                     CanvasScale.format(distanceMeters),
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: barColor,
-                    ),
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelSmall
+                        ?.copyWith(color: barColor),
                   ),
                 ),
               ),
@@ -111,14 +114,16 @@ class ScaledTrajectory extends StatelessWidget {
   final double boxSide;
 
   final double strokeWidth;
-  final Color color;
+
+  /// 線の色（null のときは作品の色の strokeNormal）
+  final Color? color;
 
   const ScaledTrajectory({
     super.key,
     required this.positions,
     required this.boxSide,
     this.strokeWidth = 2.0,
-    this.color = Colors.blue,
+    this.color,
   });
 
   @override
@@ -138,7 +143,7 @@ class ScaledTrajectory extends StatelessWidget {
           minLon: positions.map((p) => p.longitude).reduce(math.min),
           maxLon: positions.map((p) => p.longitude).reduce(math.max),
           strokeWidth: strokeWidth,
-          color: color,
+          color: color ?? context.appColors.strokeNormal,
         ),
       ),
     );

@@ -8,6 +8,7 @@ import 'package:walk_tracker_app/artwork.dart';
 import 'package:walk_tracker_app/artwork_home_view.dart';
 import 'package:walk_tracker_app/draft_store.dart';
 import 'package:walk_tracker_app/polyline_painter.dart';
+import 'package:walk_tracker_app/theme/app_theme.dart';
 import 'package:walk_tracker_app/utils/trajectory_usage.dart';
 
 Position _position(double latitude, double longitude) {
@@ -83,6 +84,7 @@ Future<void> _pumpHome(
   addTearDown(tester.view.reset);
 
   await tester.pumpWidget(MaterialApp(
+    theme: AppTheme.light(),
     home: Scaffold(
       body: ArtworkHomeView(
         trajectories: trajectories,
@@ -112,7 +114,7 @@ void main() {
 
       // 中央値 1km → 500m を推奨
       expect(find.text('おすすめ'), findsOneWidget);
-      expect(find.text('500m で制作を始める'), findsOneWidget);
+      expect(find.text('500 m で制作を始める'), findsOneWidget);
     });
 
     testWidgets('選択中のスケールで素材として使える軌跡の本数を示す', (tester) async {
@@ -124,21 +126,21 @@ void main() {
       ]);
 
       // 500m（短辺 約2.4km、下限 150m）: 5km は大きすぎ、100m は小さすぎる
-      expect(find.text('500m で制作を始める'), findsOneWidget);
-      expect(find.text('使える軌跡 2 / 4本'), findsOneWidget);
-      expect(find.text('大きすぎ 1本・小さすぎ 1本'), findsOneWidget);
+      expect(find.text('500 m で制作を始める'), findsOneWidget);
+      expect(find.text('使える軌跡 2 / 4 本'), findsOneWidget);
+      expect(find.text('大きすぎ 1 本・小さすぎ 1 本'), findsOneWidget);
 
       // 1km（短辺 約4.9km、下限 300m）: 5km も大きすぎる
       await tester.tap(find.byTooltip('スケールを大きくする'));
       await tester.pump();
-      expect(find.text('使える軌跡 2 / 4本'), findsOneWidget);
-      expect(find.text('大きすぎ 1本・小さすぎ 1本'), findsOneWidget);
+      expect(find.text('使える軌跡 2 / 4 本'), findsOneWidget);
+      expect(find.text('大きすぎ 1 本・小さすぎ 1 本'), findsOneWidget);
 
       // 2km（短辺 約9.8km、下限 600m）: 5km が収まる
       await tester.tap(find.byTooltip('スケールを大きくする'));
       await tester.pump();
-      expect(find.text('使える軌跡 3 / 4本'), findsOneWidget);
-      expect(find.text('小さすぎ 1本'), findsOneWidget);
+      expect(find.text('使える軌跡 3 / 4 本'), findsOneWidget);
+      expect(find.text('小さすぎ 1 本'), findsOneWidget);
     });
 
     testWidgets('数値を変えると、カードの軌跡の大きさが変わる', (tester) async {
@@ -173,12 +175,12 @@ void main() {
       await tester.pump();
       await tester.tap(find.byTooltip('スケールを大きくする'));
       await tester.pump();
-      expect(find.text('2km で制作を始める'), findsOneWidget);
+      expect(find.text('2 km で制作を始める'), findsOneWidget);
       // おすすめの目印は、おすすめのスケールを選んでいるときだけ出す
       expect(find.text('おすすめ'), findsNothing);
       expect(find.textContaining('おすすめは'), findsNothing);
 
-      await tester.tap(find.text('2km で制作を始める'));
+      await tester.tap(find.text('2 km で制作を始める'));
       expect(created, 2000);
 
       // おすすめのスケールに戻すと、目印も戻る
@@ -186,7 +188,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.byTooltip('スケールを小さくする'));
       await tester.pump();
-      expect(find.text('500m で制作を始める'), findsOneWidget);
+      expect(find.text('500 m で制作を始める'), findsOneWidget);
       expect(find.text('おすすめ'), findsOneWidget);
     });
 
@@ -196,10 +198,10 @@ void main() {
       // 右端までドラッグすると最大の 10km になり、それ以上は大きくできない
       await tester.drag(find.byType(Slider), const Offset(400, 0));
       await tester.pump();
-      expect(find.text('10km で制作を始める'), findsOneWidget);
+      expect(find.text('10 km で制作を始める'), findsOneWidget);
       expect(
         tester
-            .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.add))
+            .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.add_rounded))
             .onPressed,
         isNull,
       );
@@ -209,7 +211,7 @@ void main() {
       await _pumpHome(tester, trajectories: const []);
 
       expect(find.text('おすすめ'), findsNothing);
-      expect(find.text('500m で制作を始める'), findsOneWidget);
+      expect(find.text('500 m で制作を始める'), findsOneWidget);
       expect(find.text('軌跡はまだありません'), findsOneWidget);
     });
   });
@@ -233,10 +235,10 @@ void main() {
         onOpenDraft: (draft) => opened = draft,
       );
 
-      expect(find.text('2件'), findsOneWidget);
+      expect(find.text('2 件'), findsOneWidget);
       expect(find.text('2026/11/15 18:30'), findsOneWidget);
-      expect(find.text('スケール 1km・軌跡 2本'), findsOneWidget);
-      expect(find.text('スケール 500m・軌跡 1本'), findsOneWidget);
+      expect(find.text('スケール 1 km・軌跡 2 本'), findsOneWidget);
+      expect(find.text('スケール 500 m・軌跡 1 本'), findsOneWidget);
 
       await tester.tap(find.text('2026/11/15 18:30'));
       expect(opened, same(drafts.first));
