@@ -5,26 +5,35 @@ import 'package:path/path.dart' as p;
 import 'activity_file_loader.dart';
 import 'tcx_parser.dart';
 import 'healthkit_service.dart';
+import 'theme/app_colors.dart';
+import 'theme/app_spacing.dart';
 import 'trajectory.dart';
 import 'trajectory_store.dart';
+import 'utils/display_format.dart';
 import 'utils/step_estimation.dart';
+import 'widgets/adaptive_dialog_action.dart';
 
-/// インポート方法（セグメントコントロールで切り替え）
-enum _ImportMode { appleWatch, file }
-
+/// 軌跡のインポート：Apple Watch（ヘルスケア）のワークアウトや、
+/// ファイル（.tcx / .fit / .zip）のアクティビティを軌跡として保存する
 class GarminImportScreen extends StatefulWidget {
+  const GarminImportScreen({super.key});
+
   @override
-  _GarminImportScreenState createState() => _GarminImportScreenState();
+  State<GarminImportScreen> createState() => _GarminImportScreenState();
 }
 
-class _GarminImportScreenState extends State<GarminImportScreen> {
+class _GarminImportScreenState extends State<GarminImportScreen>
+    with SingleTickerProviderStateMixin {
   final HealthKitService _healthKitService = HealthKitService();
-  List<GarminActivityData> _importedActivities = []; // ファイルから読み込んだもの
+  final List<GarminActivityData> _importedActivities = []; // ファイルから読み込んだもの
   bool _isLoading = false;
-  _ImportMode _mode = _ImportMode.appleWatch;
   double _userHeightCm = defaultUserHeightCm;
 
+  /// 「Apple Watch と同期」と「ファイルをインポート」のタブ（ヘルスケアが使える端末だけ）
+  late final TabController _tabController;
+
   // スマートウォッチ（HealthKit）連携
+  bool _isHealthKitChecked = false; // ヘルスケアが使えるかを確かめ終えたか
   bool _isHealthKitAvailable = false;
   bool _isHealthKitConnected = false;
   bool _isSyncing = false;
@@ -33,30 +42,47 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
   Set<String> _savedGroupIds = {};
   final Set<String> _selectedWorkoutGroupIds = {}; // 保存対象として選んだワークアウト
 
+  /// 幅いっぱいのボタン（高さは記録の画面・制作のホームと同じ 48）
+  static final ButtonStyle _wideButtonStyle =
+      FilledButton.styleFrom(minimumSize: const Size.fromHeight(48));
+
   /// 保存対象（選択した Apple Watch のワークアウト + 読み込んだファイル）
   List<GarminActivityData> get _activitiesToSave => [
-        ..._syncedWorkouts
-            .map((w) => w.activity)
-            .where((a) => _selectedWorkoutGroupIds.contains(a.generateGroupId())),
+        ..._syncedWorkouts.map((w) => w.activity).where(
+            (a) => _selectedWorkoutGroupIds.contains(a.generateGroupId())),
         ..._importedActivities,
       ];
 
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(length: 2, vsync: this);
     _loadUserHeight();
     _initHealthKit();
   }
 
-  /// ヘルスケア連携の状態を確認し，初回は接続するか尋ねる
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  /// ヘルスケア連携の状態を確認し、初回は接続するか尋ねる
   Future<void> _initHealthKit() async {
-    final available = await _healthKitService.isAvailable();
-    final connected = available && await _healthKitService.isConnected();
+    var available = false;
+    var connected = false;
+    try {
+      available = await _healthKitService.isAvailable();
+      connected = available && await _healthKitService.isConnected();
+    } catch (e) {
+      // 確かめられなかったときは、ファイルのインポートだけを出す
+      debugPrint('❌ ヘルスケアの状態の確認エラー: $e');
+    }
     if (!mounted) return;
     setState(() {
+      _isHealthKitChecked = true;
       _isHealthKitAvailable = available;
       _isHealthKitConnected = connected;
-      if (!available) _mode = _ImportMode.file;
     });
 
     if (available &&
@@ -68,26 +94,30 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
     }
   }
 
+  /// 初めて開いたときに、ヘルスケアと接続するかを尋ねる
   void _showConnectPromptDialog() {
-    showDialog(
+    showAdaptiveDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Apple Watch と接続'),
-        content: Text(
-          'Apple Watch で記録したアクティビティを，'
-          'ヘルスケア経由で軌跡として取り込めます。\n今すぐ接続しますか？',
+      builder: (dialogContext) => AlertDialog.adaptive(
+        title: const Text('ヘルスケアと接続しますか？'),
+        content: const Text(
+          'Apple Watch で記録したワークアウトを、ヘルスケアを通して軌跡としてインポートできます。',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('あとで'),
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: 'あとで',
+            onPressed: () => Navigator.pop(dialogContext),
           ),
-          ElevatedButton(
+          // いちばん選ばれそうで安全な操作なので、iOS では太字にする
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '接続する',
+            isDefault: true,
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(dialogContext);
               _connectHealthKit();
             },
-            child: Text('接続する'),
           ),
         ],
       ),
@@ -102,13 +132,16 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
         _isHealthKitConnected = success;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(success ? 'ヘルスケアと接続しました' : '接続できませんでした')),
+        SnackBar(
+          content:
+              Text(success ? 'ヘルスケアと接続しました' : 'ヘルスケアと接続できませんでした。もう一度お試しください。'),
+        ),
       );
     } catch (e) {
       print('❌ ヘルスケア接続エラー: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('接続エラー: $e'), backgroundColor: Colors.red),
+        const SnackBar(content: Text('ヘルスケアと接続できませんでした。もう一度お試しください。')),
       );
     }
   }
@@ -143,7 +176,7 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
         _isSyncing = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('同期エラー: $e'), backgroundColor: Colors.red),
+        const SnackBar(content: Text('ワークアウトを読み込めませんでした。もう一度お試しください。')),
       );
     }
   }
@@ -158,8 +191,8 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
     });
   }
 
-  /// 読み込んだファイルを保存待ちリストに追加する。取り込み済み（DBに同じgroupIdがある）ものと，
-  /// すでに保存対象にあるものは除外し，除外した件数を返す
+  /// 読み込んだファイルを保存待ちリストに追加する。インポート済み（同じ groupId の軌跡がある）ものと、
+  /// すでに保存対象にあるものは除外し、除外した件数を返す
   Future<({int alreadySaved, int alreadyQueued})> _queueActivities(
       List<GarminActivityData> activities) async {
     final queuedGroupIds =
@@ -205,65 +238,66 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
   Future<void> _saveUserHeight(double height) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(userHeightPrefKey, height);
+    if (!mounted) return;
     setState(() {
       _userHeightCm = height;
     });
   }
 
-  /// 身長入力ダイアログを表示
-  void _showHeightInputDialog() {
+  /// 身長を入力してもらう（ファイルに歩数が無いとき、歩数を推定するのに使う）
+  ///
+  /// 入力欄があるため、iOS でも Material のダイアログにする（作品名の入力と同じ）
+  Future<void> _showHeightInputDialog() async {
     final controller =
         TextEditingController(text: _userHeightCm.toStringAsFixed(1));
+    String? errorText;
 
-    showDialog(
+    final height = await showDialog<double>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('身長を入力'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: controller,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: '身長 (cm)',
-                hintText: '例: 160',
-                border: OutlineInputBorder(),
-              ),
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('身長を入力'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              labelText: '身長（cm）',
+              hintText: '例：160',
+              helperText: 'ファイルに歩数が記録されていないときは、身長から歩幅を出して、距離から歩数を推定します',
+              helperMaxLines: 3,
+              // 正しくない値は、入力欄の下に出す（定義書の「文字の入力」）
+              errorText: errorText,
+              errorMaxLines: 2,
             ),
-            SizedBox(height: 8),
-            Text(
-              'ファイルに歩数が記録されていない場合，身長から歩幅を計算し、距離から歩数を推定します',
-              style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('キャンセル'),
+            ),
+            TextButton(
+              onPressed: () {
+                final value = double.tryParse(controller.text);
+                if (value == null || value <= 0) {
+                  setDialogState(() => errorText = '身長を数字で入力してください');
+                  return;
+                }
+                Navigator.pop(dialogContext, value);
+              },
+              child: const Text('保存'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text('キャンセル'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              final height = double.tryParse(controller.text);
-              if (height != null && height > 0) {
-                _saveUserHeight(height);
-                Navigator.pop(context);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                      content:
-                          Text('身長を保存しました: ${height.toStringAsFixed(1)}cm')),
-                );
-              } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('正しい数値を入力してください')),
-                );
-              }
-            },
-            child: Text('保存'),
-          ),
-        ],
       ),
+    );
+    // ダイアログの閉じるアニメーション中も参照されるため controller は dispose しない
+    if (height == null || !mounted) return;
+
+    await _saveUserHeight(height);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('身長を ${height.toStringAsFixed(1)} cm にしました')),
     );
   }
 
@@ -292,10 +326,7 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
       if (paths.isEmpty) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('.tcx / .fit / .zip 形式のファイルを選択してください'),
-            backgroundColor: Colors.red,
-          ),
+          const SnackBar(content: Text('.tcx / .fit / .zip 形式のファイルを選択してください')),
         );
         return;
       }
@@ -305,10 +336,7 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
       print('❌ ファイルピッカーエラー: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('エラー: $e'),
-          backgroundColor: Colors.red,
-        ),
+        const SnackBar(content: Text('ファイルを開けませんでした。もう一度お試しください。')),
       );
     }
   }
@@ -348,19 +376,16 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
         activities.length - skipped.alreadySaved - skipped.alreadyQueued;
     final messages = [
       if (addedCount > 0) '$addedCount 件のアクティビティを読み込みました',
-      if (skipped.alreadySaved > 0) '取り込み済みのため除外: ${skipped.alreadySaved} 件',
-      if (skipped.alreadyQueued > 0) 'リストに追加済みのため除外: ${skipped.alreadyQueued} 件',
-      if (failedFiles.isNotEmpty) '解析に失敗: ${failedFiles.join(', ')}',
+      if (skipped.alreadySaved > 0) 'インポート済みの ${skipped.alreadySaved} 件は除きました',
+      if (skipped.alreadyQueued > 0) 'リストにある ${skipped.alreadyQueued} 件は除きました',
+      if (failedFiles.isNotEmpty) '読み込めなかったファイル：${failedFiles.join('、')}',
     ];
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(messages.join('\n')),
-        backgroundColor: activities.isEmpty ? Colors.red : null,
-      ),
+      SnackBar(content: Text(messages.join('\n'))),
     );
   }
 
-  /// インポートしたアクティビティを削除
+  /// 読み込んだアクティビティを、保存前のリストから外す
   void _removeActivity(int index) {
     setState(() {
       _importedActivities.removeAt(index);
@@ -375,12 +400,12 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
     });
   }
 
-  /// 保存対象のアクティビティをすべてデータベースに保存
+  /// 保存対象のアクティビティを、すべて軌跡として保存
   Future<void> _saveAllActivities() async {
     final activitiesToSave = _activitiesToSave;
     if (activitiesToSave.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('インポートするアクティビティがありません')),
+        const SnackBar(content: Text('保存するアクティビティがありません')),
       );
       return;
     }
@@ -401,7 +426,7 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
         if (activity.positions.length < 2) continue;
 
         final groupId = activity.generateGroupId();
-        // 同じ ID の軌跡が既にあれば保存しない（取り込み済み）
+        // 同じ ID の軌跡が既にあれば保存しない（インポート済み）
         final saved = await TrajectoryStore.add(Trajectory(
           id: groupId,
           source: healthKitGroupIds.contains(groupId)
@@ -412,265 +437,265 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
           steps: activity.steps,
           stepsEstimated: activity.isStepsEstimated,
         ));
-        // この画面に残るため、保存した（または保存済みだった）ものは「取り込み済み」と出す
+        // この画面に残るため、保存した（または保存済みだった）ものは「インポート済み」と出す
         _savedGroupIds.add(groupId);
         if (!saved) continue;
 
         savedCount++;
       }
 
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
         _importedActivities.clear();
         _selectedWorkoutGroupIds.clear();
       });
 
-      if (!mounted) return;
-
       // 下のナビゲーションバーのタブなので、保存した後もこの画面に残る
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('$savedCount 個のアクティビティを保存しました')),
+        SnackBar(content: Text('$savedCount 件の軌跡を保存しました')),
       );
     } catch (e) {
+      debugPrint('❌ 軌跡の保存エラー: $e');
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
       });
-
-      if (!mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('保存エラー: $e'),
-          backgroundColor: Colors.red,
-        ),
+        const SnackBar(content: Text('軌跡を保存できませんでした。もう一度お試しください。')),
       );
     }
   }
 
-  /// 「Apple Watch と同期」タブ
-  List<Widget> _buildAppleWatchTab() {
-    return [
-      Container(
-        padding: EdgeInsets.all(16),
-        color: Colors.green[50],
+  /// タブの上の、説明とボタンのまとまり
+  Widget _buildIntroCard({required List<Widget> children}) {
+    return Card.outlined(
+      margin: const EdgeInsets.fromLTRB(
+          AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.sm),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.watch, size: 20),
-                SizedBox(width: 8),
-                Text(
-                  'ヘルスケアと同期',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                Spacer(),
-                Text(
-                  _isHealthKitConnected ? '接続済み' : '未接続',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: _isHealthKitConnected ? Colors.green : Colors.grey,
-                  ),
-                ),
-              ],
-            ),
-            SizedBox(height: 8),
-            Text(
-              'ヘルスケアに保存された直近30日のワークアウトのうち，'
-              'ルート付きのものを表示します。保存するものを選んでください',
-              style: TextStyle(fontSize: 12),
-            ),
-            SizedBox(height: 12),
-            if (!_isHealthKitConnected)
-              ElevatedButton.icon(
-                onPressed: _connectHealthKit,
-                icon: Icon(Icons.link),
-                label: Text('ヘルスケアと接続'),
-                style: ElevatedButton.styleFrom(
-                  minimumSize: Size(double.infinity, 48),
-                ),
-              )
-            else
-              ElevatedButton.icon(
-                onPressed: _isSyncing || _isLoading ? null : _syncWorkouts,
-                icon: _isSyncing
-                    ? SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(Icons.sync),
-                label: Text(_isSyncing ? '同期中...' : 'データを同期'),
-                style: ElevatedButton.styleFrom(
-                  minimumSize: Size(double.infinity, 48),
-                ),
-              ),
-          ],
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
         ),
       ),
-      if (_hasSynced && _syncedWorkouts.isEmpty)
-        Padding(
-          padding: EdgeInsets.all(16),
-          child: Text(
-            'ルート付きのワークアウトが見つかりませんでした。\n'
-            '「設定 > ヘルスケア > データアクセスとデバイス」で'
-            'ワークアウトとワークアウトルートの読み取りが許可されているか確認してください',
-            style: TextStyle(fontSize: 12, color: Colors.grey[700]),
+    );
+  }
+
+  /// 一覧の代わりに出す一言（同期の前・見つからなかったときなど）
+  Widget _buildListMessage(String message) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(AppSpacing.xl),
+      child: Text(
+        message,
+        textAlign: TextAlign.center,
+        style: theme.textTheme.bodyMedium
+            ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+
+  /// 一覧の 1 件。ワークアウトとファイルで同じ形にする（種類・日時・距離と歩数）
+  Widget _buildActivityCard({
+    required GarminActivityData activity,
+    required String title,
+    required Widget trailing,
+    bool enabled = true,
+    bool? checked,
+    VoidCallback? onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, 0),
+      child: Semantics(
+        checked: checked,
+        child: Card.outlined(
+          margin: EdgeInsets.zero,
+          clipBehavior: Clip.antiAlias,
+          child: ListTile(
+            enabled: enabled,
+            onTap: onTap,
+            title: Text(title),
+            subtitle: Text(
+              '${activity.getFormattedDate()}\n'
+              '${formatDistanceKm(activity.distance)}・${formatSteps(activity.steps)}'
+              '${activity.isStepsEstimated ? '（推定）' : ''}',
+            ),
+            isThreeLine: true,
+            trailing: trailing,
           ),
+        ),
+      ),
+    );
+  }
+
+  /// 「Apple Watch と同期」タブ
+  List<Widget> _buildAppleWatchTab() {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final textTheme = theme.textTheme;
+    return [
+      _buildIntroCard(
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.watch_rounded, size: 20),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text('ヘルスケアと同期', style: textTheme.titleMedium),
+              ),
+              Text(
+                _isHealthKitConnected ? '接続済み' : '未接続',
+                style: textTheme.labelMedium?.copyWith(
+                  color: _isHealthKitConnected
+                      ? context.appColors.success
+                      : colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            'ヘルスケアに保存された直近 30 日のワークアウトのうち、'
+            'ルート付きのものを表示します。保存するものを選んでください',
+            style: textTheme.bodyMedium
+                ?.copyWith(color: colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          if (!_isHealthKitConnected)
+            FilledButton.icon(
+              onPressed: _connectHealthKit,
+              icon: const Icon(Icons.link_rounded),
+              label: const Text('ヘルスケアと接続'),
+              style: _wideButtonStyle,
+            )
+          else
+            FilledButton.tonalIcon(
+              onPressed: _isSyncing || _isLoading ? null : _syncWorkouts,
+              icon: _isSyncing
+                  ? const SizedBox(
+                      height: 20,
+                      width: 20,
+                      child: CircularProgressIndicator.adaptive(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync_rounded),
+              label: Text(_isSyncing ? '同期しています…' : 'データを同期'),
+              style: _wideButtonStyle,
+            ),
+        ],
+      ),
+      if (_hasSynced && _syncedWorkouts.isEmpty)
+        _buildListMessage(
+          'ルート付きのワークアウトが見つかりませんでした。\n'
+          '「設定 > ヘルスケア > データアクセスとデバイス」で、'
+          'ワークアウトとワークアウトルートの読み取りが許可されているか確かめてください',
         )
       else if (!_hasSynced && _isHealthKitConnected)
-        Padding(
-          padding: EdgeInsets.all(24),
-          child: Center(child: Text('「データを同期」を押してください')),
-        ),
-      for (final workout in _syncedWorkouts)
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: 16),
-          child: _buildSyncedWorkoutTile(workout),
-        ),
-      SizedBox(height: 16),
+        _buildListMessage('「データを同期」を押してください'),
+      for (final workout in _syncedWorkouts) _buildSyncedWorkoutTile(workout),
+      const SizedBox(height: AppSpacing.lg),
     ];
   }
 
   Widget _buildSyncedWorkoutTile(SmartwatchWorkout workout) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final activity = workout.activity;
     final isSaved = _savedGroupIds.contains(activity.generateGroupId());
     final isSelected = _isSelected(workout);
 
-    return Card(
-      margin: EdgeInsets.only(top: 12),
-      child: ListTile(
-        title: Text('${activity.activityName}（${workout.sourceName}）'),
-        subtitle: Text(
-          '${activity.getFormattedDate()}\n'
-          '${activity.distance.toStringAsFixed(2)} km・${activity.steps} 歩'
-          '${activity.isStepsEstimated ? '（推定）' : ''}・'
-          '${activity.positions.length} ポイント',
-          style: TextStyle(fontSize: 12),
-        ),
-        isThreeLine: true,
-        enabled: !isSaved,
-        onTap: isSaved || _isLoading ? null : () => _toggleSyncedWorkout(workout),
-        trailing: isSaved
-            ? Text('取り込み済み', style: TextStyle(color: Colors.grey))
-            : Icon(
-                isSelected ? Icons.check_circle : Icons.radio_button_unchecked,
-                color: isSelected ? Colors.green : Colors.grey,
-              ),
-      ),
+    return _buildActivityCard(
+      activity: activity,
+      title: '${activity.activityName}（${workout.sourceName}）',
+      enabled: !isSaved,
+      checked: isSaved ? null : isSelected,
+      onTap: isSaved || _isLoading ? null : () => _toggleSyncedWorkout(workout),
+      trailing: isSaved
+          ? Text(
+              'インポート済み',
+              style: theme.textTheme.labelMedium
+                  ?.copyWith(color: colorScheme.onSurfaceVariant),
+            )
+          : Icon(
+              isSelected
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              color: isSelected
+                  ? colorScheme.primary
+                  : colorScheme.onSurfaceVariant,
+            ),
     );
   }
 
   /// 「ファイルをインポート」タブ
   List<Widget> _buildFileTab() {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final textTheme = theme.textTheme;
     return [
-      Container(
-        padding: EdgeInsets.all(16),
-        color: Colors.blue[50],
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'ファイルをインポート',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
+      _buildIntroCard(
+        children: [
+          Text('ファイルをインポート', style: textTheme.titleMedium),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            '1. Garmin Connect からアクティビティをエクスポート\n'
+            '   （.tcx / .fit / オリジナルの .zip に対応）\n'
+            '2. 下のボタンからファイルを選択\n'
+            '3. 身長が正しいか確認（下で変更可能）\n'
+            '4. プレビュー後、保存ボタンで完了',
+            style: textTheme.bodyMedium
+                ?.copyWith(color: colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Row(
+            children: [
+              Text(
+                '身長 ${_userHeightCm.toStringAsFixed(1)} cm',
+                style: textTheme.titleSmall,
               ),
-            ),
-            SizedBox(height: 8),
-            Text(
-              '1. Garmin Connect からアクティビティをエクスポート\n'
-              '   （.tcx / .fit / オリジナルの .zip に対応）\n'
-              '2. 下のボタンからファイルを選択\n'
-              '3. 身長が正しいか確認（下で変更可能）\n'
-              '4. プレビュー後、保存ボタンで完了',
-              style: TextStyle(fontSize: 12),
-            ),
-            SizedBox(height: 12),
-            Row(
-              children: [
-                Text(
-                  '身長: ${_userHeightCm.toStringAsFixed(1)}cm',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                IconButton(
-                  icon: Icon(Icons.edit, size: 20),
-                  padding: EdgeInsets.zero,
-                  constraints: BoxConstraints(),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _showHeightInputDialog,
-                ),
-              ],
-            ),
-            SizedBox(height: 12),
-            ElevatedButton.icon(
-              onPressed: _isLoading ? null : _pickAndImportFile,
-              icon: Icon(Icons.folder_open),
-              label: Text('ファイルを選択'),
-              style: ElevatedButton.styleFrom(
-                minimumSize: Size(double.infinity, 48),
+              IconButton(
+                icon: const Icon(Icons.edit_rounded),
+                tooltip: '身長を変える',
+                onPressed: _showHeightInputDialog,
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          FilledButton.tonalIcon(
+            onPressed: _isLoading ? null : _pickAndImportFile,
+            icon: const Icon(Icons.folder_open_rounded),
+            label: const Text('ファイルを選択'),
+            style: _wideButtonStyle,
+          ),
+        ],
       ),
-      SizedBox(height: 16),
 
       // 読み込んだファイルのアクティビティ
       if (_importedActivities.isNotEmpty) ...[
         Padding(
-          padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: Text(
-            '保存するアクティビティ',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 0),
+          child: Text('保存するアクティビティ', style: textTheme.titleSmall),
         ),
         for (int i = 0; i < _importedActivities.length; i++)
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: _buildImportedActivityCard(i),
-          ),
+          _buildImportedActivityCard(i),
+        const SizedBox(height: AppSpacing.lg),
       ] else if (!_isLoading)
-        Padding(
-          padding: EdgeInsets.all(24),
-          child: Center(child: Text('ファイルを選択してください')),
-        ),
+        _buildListMessage('ファイルを選択してください'),
     ];
   }
 
   Widget _buildImportedActivityCard(int index) {
     final activity = _importedActivities[index];
-    return Card(
-      margin: EdgeInsets.only(bottom: 12),
-      child: ListTile(
-        title: Text(activity.activityName),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(height: 4),
-            Text(
-              '日時: ${activity.getFormattedDate()}',
-              style: TextStyle(fontSize: 12),
-            ),
-            Text(
-              '距離: ${activity.distance.toStringAsFixed(2)} km',
-              style: TextStyle(fontSize: 12),
-            ),
-            Text(
-              '歩数: ${activity.steps} 歩'
-              '${activity.isStepsEstimated ? '（身長から推定）' : ''}',
-              style: TextStyle(fontSize: 12),
-            ),
-            Text(
-              'ポイント数: ${activity.positions.length}',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
-        ),
-        trailing: IconButton(
-          icon: Icon(Icons.delete, color: Colors.red),
-          onPressed: () => _removeActivity(index),
-        ),
+    return _buildActivityCard(
+      activity: activity,
+      title: activity.activityName,
+      // 保存前のリストから外すだけで、データは消えないため error の色にはしない
+      trailing: IconButton(
+        icon: const Icon(Icons.close_rounded),
+        tooltip: 'リストから外す',
+        onPressed: _isLoading ? null : () => _removeActivity(index),
       ),
     );
   }
@@ -679,77 +704,67 @@ class _GarminImportScreenState extends State<GarminImportScreen> {
   Widget build(BuildContext context) {
     final saveCount = _activitiesToSave.length;
 
+    final Widget content;
+    if (!_isHealthKitChecked) {
+      // ヘルスケアが使えるかを確かめている間（すぐ終わる）は何も出さない
+      content = const SizedBox.shrink();
+    } else if (_isHealthKitAvailable) {
+      content = TabBarView(
+        controller: _tabController,
+        children: [
+          ListView(children: _buildAppleWatchTab()),
+          ListView(children: _buildFileTab()),
+        ],
+      );
+    } else {
+      // ヘルスケアが使えない端末（Android など）は、ファイルのインポートだけ
+      content = ListView(children: _buildFileTab());
+    }
+
     return Scaffold(
       appBar: AppBar(
-        title: Text('軌跡のインポート'),
+        title: const Text('軌跡のインポート'),
+        // タブの中の一覧をスクロールしたときも、見出しの色を変える
+        // （一覧はタブの中にあり、スクロールの知らせが 1 段深いため）
+        notificationPredicate: (notification) =>
+            notification.depth == (_isHealthKitAvailable ? 1 : 0),
+        // インポート方法の切り替え（見出しの下に付けたタブ。左右のスワイプでも切り替わる）
+        bottom: _isHealthKitAvailable
+            ? TabBar(
+                controller: _tabController,
+                tabs: const [
+                  Tab(text: 'Apple Watch と同期'),
+                  Tab(text: 'ファイルをインポート'),
+                ],
+              )
+            : null,
       ),
       body: Column(
         children: [
-          // インポート方法の切り替え（ヘルスケアが使えない端末ではファイルのみ）
-          if (_isHealthKitAvailable)
-            Padding(
-              padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
-              child: SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<_ImportMode>(
-                  segments: [
-                    ButtonSegment(
-                      value: _ImportMode.appleWatch,
-                      label: Text('Apple Watch と同期'),
-                    ),
-                    ButtonSegment(
-                      value: _ImportMode.file,
-                      label: Text('ファイルをインポート'),
-                    ),
-                  ],
-                  selected: {_mode},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (selection) {
-                    setState(() {
-                      _mode = selection.first;
-                    });
-                  },
-                ),
-              ),
-            ),
-
-          Expanded(
-            child: ListView(
-              children: _mode == _ImportMode.appleWatch
-                  ? _buildAppleWatchTab()
-                  : _buildFileTab(),
-            ),
-          ),
+          Expanded(child: content),
 
           // 保存ボタン（両タブで選んだものをまとめて保存）
           if (saveCount > 0)
             Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, AppSpacing.sm),
               child: Column(
                 children: [
-                  ElevatedButton(
+                  FilledButton(
                     onPressed: _isLoading ? null : _saveAllActivities,
-                    style: ElevatedButton.styleFrom(
-                      minimumSize: Size(double.infinity, 48),
-                      backgroundColor: Colors.green,
-                    ),
+                    style: _wideButtonStyle,
                     child: _isLoading
-                        ? SizedBox(
+                        ? const SizedBox(
                             height: 24,
                             width: 24,
-                            child: CircularProgressIndicator(
-                              valueColor: AlwaysStoppedAnimation(Colors.white),
-                            ),
+                            child: CircularProgressIndicator.adaptive(),
                           )
-                        : Text(
-                            '$saveCount 個のアクティビティを保存',
-                            style: TextStyle(color: Colors.white),
-                          ),
+                        : Text('$saveCount 件を保存'),
                   ),
-                  SizedBox(height: 8),
+                  const SizedBox(height: AppSpacing.sm),
                   TextButton(
                     onPressed: _isLoading ? null : _clearSelection,
-                    child: Text('選んだものを外す'),
+                    child: const Text('選んだものを外す'),
                   ),
                 ],
               ),

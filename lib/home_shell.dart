@@ -119,7 +119,7 @@ class _HomeShellState extends State<HomeShell> {
           onCanvasOpenChanged: _actions.setCanvasOpen,
           onWalkRoute: _actions.walkRoute,
         ),
-      HomeTab.importTrajectories => GarminImportScreen(),
+      HomeTab.importTrajectories => const GarminImportScreen(),
       HomeTab.gallery => ArtworkListScreen(
           onOpenCreation: () => _actions.openTab(HomeTab.create),
         ),
