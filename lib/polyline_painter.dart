@@ -15,7 +15,8 @@ class PolylinePainter extends CustomPainter {
     required this.maxLat,
     required this.minLon,
     required this.maxLon,
-    this.color = Colors.blue,
+    // 色はテーマの作品の色を渡す（キャンバスや作品詳細など、画面ごとに使い分ける）
+    required this.color,
     this.preserveAspectRatio = true,
     this.strokeWidth = 4.0,
   });
