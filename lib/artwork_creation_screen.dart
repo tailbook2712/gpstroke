@@ -585,8 +585,11 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   Future<void> _waitForKeyboardToClose() async {
     FocusManager.instance.primaryFocus?.unfocus();
     final deadline = DateTime.now().add(const Duration(seconds: 1));
+    // キーボードの高さは画面全体（View）から読む。この画面は下のバーを持つ画面
+    // （HomeShell）の Scaffold の中にあり、MediaQuery からはキーボードの高さが
+    // 取り除かれていて、いつも 0 になるため（それで待たずに撮影していた）
     while (mounted &&
-        MediaQuery.viewInsetsOf(context).bottom > 0 &&
+        View.of(context).viewInsets.bottom > 0 &&
         DateTime.now().isBefore(deadline)) {
       await Future.delayed(const Duration(milliseconds: 50));
     }
