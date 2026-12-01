@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:walk_tracker_app/canvas_scale_widgets.dart';
 import 'package:walk_tracker_app/polyline_painter.dart';
+import 'package:walk_tracker_app/theme/app_theme.dart';
 import 'package:walk_tracker_app/utils/canvas_scale.dart';
 
 Position _position(double latitude, double longitude) {
@@ -43,6 +44,7 @@ void main() {
   group('ScaledTrajectory', () {
     Future<Size> pumpIn(WidgetTester tester, double boxSide) async {
       await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light(),
         home: Center(
           // 固定サイズの置き場所
           child: SizedBox(
@@ -83,6 +85,7 @@ void main() {
     testWidgets('縮尺を表示し、増減のボタンを持たない', (tester) async {
       var tapped = false;
       await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light(),
         home: Scaffold(
           body: CanvasScaleBar(
             distanceMeters: 1000,
@@ -91,10 +94,10 @@ void main() {
         ),
       ));
 
-      expect(find.text('1km'), findsOneWidget);
-      expect(find.byIcon(Icons.lock), findsOneWidget);
-      expect(find.byIcon(Icons.add), findsNothing);
-      expect(find.byIcon(Icons.remove), findsNothing);
+      expect(find.text('1 km'), findsOneWidget);
+      expect(find.byIcon(Icons.lock_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.add_rounded), findsNothing);
+      expect(find.byIcon(Icons.remove_rounded), findsNothing);
 
       await tester.tap(find.byType(CanvasScaleBar));
       expect(tapped, isTrue);

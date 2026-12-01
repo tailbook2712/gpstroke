@@ -22,6 +22,11 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.stepsAccent,
     required this.distanceAccent,
     required this.suggestedRoute,
+    required this.strokeRotating,
+    required this.routeSketch,
+    required this.routeSketchStart,
+    required this.routeSketchEnd,
+    required this.canvasInk,
   });
 
   /// 成功の色の元の色（緑）
@@ -60,6 +65,11 @@ class AppColors extends ThemeExtension<AppColors> {
       stepsAccent: const Color(0xFF64B5F6),
       distanceAccent: const Color(0xFF81C784),
       suggestedRoute: const Color(0xFF4CAF50),
+      strokeRotating: const Color(0xFFFF9800),
+      routeSketch: const Color(0xFFFF9800),
+      routeSketchStart: const Color(0xFF4CAF50),
+      routeSketchEnd: const Color(0xFFF44336),
+      canvasInk: const Color(0x8A000000),
     );
   }
 
@@ -100,6 +110,22 @@ class AppColors extends ThemeExtension<AppColors> {
   /// 地図に出す提案ルートの線（記録中の青い軌跡と分かれるよう緑にする）
   final Color suggestedRoute;
 
+  /// キャンバスで軌跡を回している間の枠とハンドル
+  final Color strokeRotating;
+
+  /// ルート提案のために、キャンバスになぞったスケッチの線
+  final Color routeSketch;
+
+  /// スケッチの始点（現在地になる）
+  final Color routeSketchStart;
+
+  /// スケッチの終点
+  final Color routeSketchEnd;
+
+  /// キャンバスの上に描くスケールバーと、その文字（キャンバスはダークでも明るいため、
+  /// テーマの文字色ではなく、いつも濃い灰色にする）
+  final Color canvasInk;
+
   @override
   AppColors copyWith({
     Color? success,
@@ -117,6 +143,11 @@ class AppColors extends ThemeExtension<AppColors> {
     Color? stepsAccent,
     Color? distanceAccent,
     Color? suggestedRoute,
+    Color? strokeRotating,
+    Color? routeSketch,
+    Color? routeSketchStart,
+    Color? routeSketchEnd,
+    Color? canvasInk,
   }) =>
       AppColors(
         success: success ?? this.success,
@@ -134,6 +165,11 @@ class AppColors extends ThemeExtension<AppColors> {
         stepsAccent: stepsAccent ?? this.stepsAccent,
         distanceAccent: distanceAccent ?? this.distanceAccent,
         suggestedRoute: suggestedRoute ?? this.suggestedRoute,
+        strokeRotating: strokeRotating ?? this.strokeRotating,
+        routeSketch: routeSketch ?? this.routeSketch,
+        routeSketchStart: routeSketchStart ?? this.routeSketchStart,
+        routeSketchEnd: routeSketchEnd ?? this.routeSketchEnd,
+        canvasInk: canvasInk ?? this.canvasInk,
       );
 
   /// ライトとダークを切り替えるときのアニメーション用
@@ -157,6 +193,11 @@ class AppColors extends ThemeExtension<AppColors> {
       stepsAccent: mix(stepsAccent, other.stepsAccent),
       distanceAccent: mix(distanceAccent, other.distanceAccent),
       suggestedRoute: mix(suggestedRoute, other.suggestedRoute),
+      strokeRotating: mix(strokeRotating, other.strokeRotating),
+      routeSketch: mix(routeSketch, other.routeSketch),
+      routeSketchStart: mix(routeSketchStart, other.routeSketchStart),
+      routeSketchEnd: mix(routeSketchEnd, other.routeSketchEnd),
+      canvasInk: mix(canvasInk, other.canvasInk),
     );
   }
 }

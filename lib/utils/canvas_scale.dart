@@ -159,18 +159,18 @@ class CanvasScale {
     });
   }
 
-  /// 距離を表示用に整形する（例: 500m, 1km, 1.5km）
+  /// 距離を表示用に整形する（例: 500 m, 1 km, 1.5 km。数字と単位の間は半角スペース）
   static String format(double meters) {
     if (meters >= 1000) {
       final km = meters / 1000;
-      return '${km % 1 == 0 ? km.toInt() : km.toStringAsFixed(1)}km';
+      return '${km % 1 == 0 ? km.toInt() : km.toStringAsFixed(1)} km';
     }
-    return '${meters.round()}m';
+    return '${meters.round()} m';
   }
 
-  /// 実測値などの端数がある距離を、目安として丸めて整形する（例: 約2.4km → 2.4km, 487m → 490m）
+  /// 実測値などの端数がある距離を、目安として丸めて整形する（例: 2437.5 → 2.4 km, 487 → 490 m）
   static String formatApprox(double meters) {
-    if (meters >= 1000) return '${(meters / 1000).toStringAsFixed(1)}km';
-    return '${(meters / 10).round() * 10}m';
+    if (meters >= 1000) return '${(meters / 1000).toStringAsFixed(1)} km';
+    return '${(meters / 10).round() * 10} m';
   }
 }

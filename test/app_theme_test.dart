@@ -47,6 +47,11 @@ void main() {
       expect(light.stepsAccent, const Color(0xFF64B5F6));
       expect(light.distanceAccent, const Color(0xFF81C784));
       expect(light.suggestedRoute, const Color(0xFF4CAF50));
+      expect(light.strokeRotating, const Color(0xFFFF9800));
+      expect(light.routeSketch, const Color(0xFFFF9800));
+      expect(light.routeSketchStart, const Color(0xFF4CAF50));
+      expect(light.routeSketchEnd, const Color(0xFFF44336));
+      expect(light.canvasInk, const Color(0x8A000000));
 
       expect(dark.strokeNormal, light.strokeNormal);
       expect(dark.strokeHighlight, light.strokeHighlight);
@@ -55,6 +60,11 @@ void main() {
       expect(dark.stepsAccent, light.stepsAccent);
       expect(dark.distanceAccent, light.distanceAccent);
       expect(dark.suggestedRoute, light.suggestedRoute);
+      expect(dark.strokeRotating, light.strokeRotating);
+      expect(dark.routeSketch, light.routeSketch);
+      expect(dark.routeSketchStart, light.routeSketchStart);
+      expect(dark.routeSketchEnd, light.routeSketchEnd);
+      expect(dark.canvasInk, light.canvasInk);
     });
 
     test('AppBar のタイトルは中央寄せ、スナックバーは浮いた形', () {

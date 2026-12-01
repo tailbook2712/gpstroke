@@ -8,7 +8,10 @@ import 'artwork.dart' show Stroke;
 import 'canvas_scale_widgets.dart';
 import 'draft_store.dart';
 import 'route_generation_screen.dart' show DraftCanvasOverlayPainter;
+import 'theme/app_colors.dart';
+import 'theme/app_spacing.dart';
 import 'utils/canvas_scale.dart';
+import 'widgets/adaptive_dialog_action.dart';
 
 /// 作品制作のホーム（キャンバスに入る前の画面）
 ///
@@ -53,7 +56,7 @@ class ArtworkHomeView extends StatefulWidget {
 }
 
 class _ArtworkHomeViewState extends State<ArtworkHomeView> {
-  static const double _sidePadding = 16.0;
+  static const double _sidePadding = AppSpacing.lg;
 
   List<double> _extents = const [];
   List<Position>? _typicalTrajectory;
@@ -119,6 +122,8 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
   @override
   Widget build(BuildContext context) {
     final drafts = widget.drafts;
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     return SafeArea(
       top: false,
       child: CustomScrollView(
@@ -129,32 +134,33 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
           if (drafts == null)
             const SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: CircularProgressIndicator()),
+                padding: EdgeInsets.all(AppSpacing.xl),
+                child: Center(child: CircularProgressIndicator.adaptive()),
               ),
             )
           else if (drafts.isEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(
-                    _sidePadding, 4, _sidePadding, 24),
+                    _sidePadding, AppSpacing.xs, _sidePadding, AppSpacing.xl),
                 child: Text(
                   'まだ下書きはありません。\n'
                   '制作中にメニューから「下書き保存」をすると、ここに並びます。',
-                  style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+                  style: textTheme.bodyMedium
+                      ?.copyWith(color: colorScheme.onSurfaceVariant),
                 ),
               ),
             )
           else
             SliverPadding(
-              padding:
-                  const EdgeInsets.fromLTRB(_sidePadding, 0, _sidePadding, 16),
+              padding: const EdgeInsets.fromLTRB(
+                  _sidePadding, 0, _sidePadding, AppSpacing.lg),
               sliver: SliverGrid(
                 gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                   maxCrossAxisExtent: 220,
                   mainAxisExtent: 232,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
+                  crossAxisSpacing: AppSpacing.md,
+                  mainAxisSpacing: AppSpacing.md,
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (context, index) => _buildDraftCard(drafts[index]),
@@ -170,39 +176,30 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
   // ─── 新しいキャンバス ─────────────────────────────
 
   Widget _buildNewCanvasSection() {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(_sidePadding, 16, _sidePadding, 16),
+      padding: const EdgeInsets.all(_sidePadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text(
-            '新しく作る',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 2),
+          Text('新しく作る', style: textTheme.titleLarge),
+          const SizedBox(height: AppSpacing.xs),
           Text(
             'スケールは制作を始めると変更できません',
-            style: TextStyle(fontSize: 12, color: Colors.grey[700]),
+            style: textTheme.bodySmall
+                ?.copyWith(color: colorScheme.onSurfaceVariant),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: AppSpacing.md),
           _buildCanvasCard(),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              onPressed: () => widget.onCreate(_selected),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.blue,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 12),
-              ),
-              child: Text(
-                '${CanvasScale.format(_selected)} で制作を始める',
-                style:
-                    const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-              ),
-            ),
+          const SizedBox(height: AppSpacing.md),
+          // この画面の主な操作（幅いっぱい・高さ 48）
+          FilledButton(
+            onPressed: () => widget.onCreate(_selected),
+            style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48)),
+            child: Text('${CanvasScale.format(_selected)} で制作を始める'),
           ),
         ],
       ),
@@ -213,27 +210,27 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
   ///
   /// スケールの数値を変えると、キャンバスの縮小図に描いた軌跡の大きさが変わる
   Widget _buildCanvasCard() {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey[300]!),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              _buildCanvasPreview(),
-              const SizedBox(width: 14),
-              Expanded(child: _buildScaleSummary()),
-            ],
-          ),
-          const SizedBox(height: 4),
-          _buildScaleControl(),
-        ],
+    return Card.outlined(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        // 下はスライダーの行が自分の余白を持つので、狭くする
+        padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.xs),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                _buildCanvasPreview(),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(child: _buildScaleSummary()),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            _buildScaleControl(),
+          ],
+        ),
       ),
     );
   }
@@ -256,12 +253,14 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
       );
     }
 
+    final appColors = context.appColors;
+    final inkSide = BorderSide(color: appColors.canvasInk);
     return Container(
       width: canvas.width * k,
       height: _canvasHeight * k,
       decoration: BoxDecoration(
-        color: Colors.grey[200],
-        border: Border.all(color: Colors.grey[400]!),
+        color: appColors.canvasBackground,
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
       ),
       child: ClipRect(
         child: Stack(
@@ -269,25 +268,25 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
             if (trajectory != null) Positioned.fill(child: trajectory),
             // 縮小図上のスケールバー
             Positioned(
-              left: 5,
-              bottom: 4,
+              left: AppSpacing.xs,
+              bottom: AppSpacing.xs,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
                     width: CanvasScale.barPixelLength * k,
                     height: 4,
-                    decoration: const BoxDecoration(
-                      border: Border(
-                        left: BorderSide(color: Colors.black54),
-                        right: BorderSide(color: Colors.black54),
-                        bottom: BorderSide(color: Colors.black54),
-                      ),
+                    decoration: BoxDecoration(
+                      border:
+                          Border(left: inkSide, right: inkSide, bottom: inkSide),
                     ),
                   ),
                   Text(
                     CanvasScale.format(_selected),
-                    style: const TextStyle(fontSize: 8, color: Colors.black54),
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelSmall
+                        ?.copyWith(color: appColors.canvasInk),
                   ),
                 ],
               ),
@@ -307,22 +306,28 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
     final usable = counts[TrajectoryFit.usable]!;
     final tooLarge = counts[TrajectoryFit.tooLarge]!;
     final tooSmall = counts[TrajectoryFit.tooSmall]!;
-    final hintStyle = TextStyle(fontSize: 11, color: Colors.grey[700]);
+    final textTheme = Theme.of(context).textTheme;
+    final hintStyle = textTheme.bodySmall
+        ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          CanvasScale.format(_selected),
-          style: const TextStyle(
-              fontSize: 30, fontWeight: FontWeight.bold, height: 1.1),
+        // 大きく見せる数値。文字を大きくしても収まるよう、はみ出すときは縮める
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            CanvasScale.format(_selected),
+            style: textTheme.displaySmall,
+          ),
         ),
-        const SizedBox(height: 2),
+        const SizedBox(height: AppSpacing.xs),
         // おすすめのスケールを選んでいるときだけ目印を出す
         // （表示の有無でレイアウトが動かないよう、場所は確保しておく）
         SizedBox(
-          height: 22,
+          height: 24,
           child: _selected == _recommended
               ? Align(
                   alignment: Alignment.centerLeft,
@@ -330,7 +335,7 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
                 )
               : null,
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppSpacing.sm),
         Text(
           '全体 約'
           '${CanvasScale.formatApprox(widget.canvasSize.width * metersPerPixel)}'
@@ -338,23 +343,23 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
           '${CanvasScale.formatApprox(_canvasHeight * metersPerPixel)}',
           style: hintStyle,
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: AppSpacing.xs),
         if (total == 0)
           Text('軌跡はまだありません', style: hintStyle)
         else ...[
           Text(
-            '使える軌跡 $usable / $total本',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
+            '使える軌跡 $usable / $total 本',
+            style: textTheme.titleSmall?.copyWith(
               color: _usableColor(usable, total),
+              // 本数が変わっても桁がそろうよう、等幅の数字にする
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
           if (usable < total)
             Text(
               [
-                if (tooLarge > 0) '大きすぎ $tooLarge本',
-                if (tooSmall > 0) '小さすぎ $tooSmall本',
+                if (tooLarge > 0) '大きすぎ $tooLarge 本',
+                if (tooSmall > 0) '小さすぎ $tooSmall 本',
               ].join('・'),
               style: hintStyle,
             ),
@@ -363,10 +368,11 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
     );
   }
 
+  /// 使える軌跡の本数の色（すべて使える：success、1 本も使えない：error、一部：warning）
   Color _usableColor(int usable, int total) {
-    if (usable == total) return Colors.green[700]!;
-    if (usable == 0) return Colors.red[700]!;
-    return Colors.orange[800]!;
+    if (usable == total) return context.appColors.success;
+    if (usable == 0) return Theme.of(context).colorScheme.error;
+    return context.appColors.warning;
   }
 
   /// スケールの数値を変える操作（スライダーと、1段階ずつの − ＋）
@@ -378,16 +384,15 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
       children: [
         IconButton(
           tooltip: 'スケールを小さくする',
-          icon: const Icon(Icons.remove),
+          icon: const Icon(Icons.remove_rounded),
           onPressed: index > 0 ? () => _select(options[index - 1]) : null,
         ),
         Expanded(
-          child: Slider(
+          child: Slider.adaptive(
             value: index.toDouble(),
             min: 0,
             max: (options.length - 1).toDouble(),
             divisions: options.length - 1,
-            activeColor: Colors.blue,
             label: CanvasScale.format(_selected),
             semanticFormatterCallback: (value) =>
                 CanvasScale.format(options[value.round()]),
@@ -396,7 +401,7 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
         ),
         IconButton(
           tooltip: 'スケールを大きくする',
-          icon: const Icon(Icons.add),
+          icon: const Icon(Icons.add_rounded),
           onPressed: index < options.length - 1
               ? () => _select(options[index + 1])
               : null,
@@ -407,19 +412,20 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
 
   /// 推奨スケールの目印
   Widget _buildRecommendedChip() {
+    final colorScheme = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
       decoration: BoxDecoration(
-        color: Colors.blue,
-        borderRadius: BorderRadius.circular(10),
+        color: colorScheme.primary,
+        borderRadius: BorderRadius.circular(AppRadius.small),
       ),
-      child: const Text(
+      child: Text(
         'おすすめ',
-        style: TextStyle(
-          fontSize: 11,
-          color: Colors.white,
-          fontWeight: FontWeight.bold,
-        ),
+        style: Theme.of(context)
+            .textTheme
+            .labelSmall
+            ?.copyWith(color: colorScheme.onPrimary),
       ),
     );
   }
@@ -427,21 +433,21 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
   // ─── 下書き ─────────────────────────────
 
   Widget _buildDraftsHeader(List<Map<String, dynamic>>? drafts) {
+    final textTheme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(_sidePadding, 16, _sidePadding, 10),
+      padding: const EdgeInsets.fromLTRB(
+          _sidePadding, AppSpacing.lg, _sidePadding, AppSpacing.md),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.baseline,
         textBaseline: TextBaseline.alphabetic,
         children: [
-          const Text(
-            '下書きから続ける',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(width: 8),
+          Text('下書きから続ける', style: textTheme.titleLarge),
+          const SizedBox(width: AppSpacing.sm),
           if (drafts != null && drafts.isNotEmpty)
             Text(
-              '${drafts.length}件',
-              style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+              '${drafts.length} 件',
+              style: textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
         ],
       ),
@@ -460,16 +466,14 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
     final scale = (draft['scaleBarDistance'] as num?)?.toDouble() ??
         CanvasScale.defaultDistance;
     final savedAt = _formatSavedAt(draft);
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
 
     return Semantics(
       button: true,
       label: '下書き $savedAt',
-      child: Material(
-        color: Colors.white,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(color: Colors.grey[300]!),
-        ),
+      child: Card.outlined(
+        margin: EdgeInsets.zero,
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => widget.onOpenDraft(draft),
@@ -480,14 +484,16 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
                 children: [
                   Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                      padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.sm, AppSpacing.sm, AppSpacing.sm, 0),
                       child: Center(
                         child: _buildDraftThumbnail(draft, strokes),
                       ),
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+                    padding: const EdgeInsets.fromLTRB(AppSpacing.lg,
+                        AppSpacing.sm, AppSpacing.lg, AppSpacing.md),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -495,39 +501,36 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
                           savedAt,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 13, fontWeight: FontWeight.w600),
+                          style: textTheme.titleSmall,
                         ),
+                        // 幅が狭くても読めるよう、2 行まで折り返す
                         Text(
                           'スケール ${CanvasScale.format(scale)}・'
-                          '軌跡 ${strokes.length}本',
-                          maxLines: 1,
+                          '軌跡 ${strokes.length} 本',
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style:
-                              TextStyle(fontSize: 11, color: Colors.grey[700]),
+                          style: textTheme.bodySmall
+                              ?.copyWith(color: colorScheme.onSurfaceVariant),
                         ),
                       ],
                     ),
                   ),
                 ],
               ),
+              // 縮小図の上に置くため、ボタンは自分の面（surface）を持つ。
+              // 見た目は 40、指で触れる範囲は 48
               if (widget.onDeleteDraft != null)
                 Positioned(
-                  top: 4,
-                  right: 4,
-                  child: Material(
-                    color: Colors.white.withValues(alpha: 0.9),
-                    shape: const CircleBorder(),
-                    clipBehavior: Clip.antiAlias,
-                    child: IconButton(
-                      tooltip: '下書きを削除',
-                      padding: EdgeInsets.zero,
-                      constraints:
-                          const BoxConstraints.tightFor(width: 32, height: 32),
-                      icon: Icon(Icons.delete_outline,
-                          size: 18, color: Colors.grey[700]),
-                      onPressed: () => _confirmDeleteDraft(draft, savedAt),
+                  top: 0,
+                  right: 0,
+                  child: IconButton(
+                    tooltip: '下書きを削除',
+                    style: IconButton.styleFrom(
+                      backgroundColor: colorScheme.surface,
+                      foregroundColor: colorScheme.onSurfaceVariant,
                     ),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    onPressed: () => _confirmDeleteDraft(draft),
                   ),
                 ),
             ],
@@ -570,8 +573,9 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
         width: width * k,
         height: height * k,
         decoration: BoxDecoration(
-          color: Colors.grey[200],
-          border: Border.all(color: Colors.grey[400]!),
+          color: context.appColors.canvasBackground,
+          border:
+              Border.all(color: Theme.of(context).colorScheme.outlineVariant),
         ),
         child: ClipRect(
           child: FittedBox(
@@ -582,7 +586,7 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
               child: CustomPaint(
                 painter: DraftCanvasOverlayPainter(
                   trajectories: trajectories,
-                  color: Colors.blue,
+                  color: context.appColors.strokeNormal,
                   // 縮小後も線が見えるよう、縮小率の分だけ太く描く
                   strokeWidth: 1.6 / k,
                 ),
@@ -594,22 +598,23 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
     });
   }
 
-  Future<void> _confirmDeleteDraft(
-      Map<String, dynamic> draft, String savedAt) async {
-    final confirmed = await showDialog<bool>(
+  Future<void> _confirmDeleteDraft(Map<String, dynamic> draft) async {
+    final confirmed = await showAdaptiveDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => AlertDialog.adaptive(
         title: const Text('下書きを削除しますか？'),
-        content: Text('$savedAt の下書きを削除します。この操作は取り消せません。'),
+        content: const Text('削除した下書きは元に戻せません。'),
         actions: [
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: 'キャンセル',
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('キャンセル'),
           ),
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '削除',
+            isDestructive: true,
             onPressed: () => Navigator.pop(dialogContext, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('削除'),
           ),
         ],
       ),
