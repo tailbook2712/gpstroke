@@ -1020,8 +1020,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
           startingPoint: tracedPath.first,
           destination: tracedPath.last,
           tracedPath: tracedPath,
-          initialCanvasData: canvasData,
-          initialPreviewCenter: sketchCenter,
+          canvasData: canvasData,
+          previewCenter: sketchCenter,
         ),
       ),
     );
