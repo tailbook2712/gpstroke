@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'auth_service.dart';
 import 'theme/app_spacing.dart';
 import 'theme/app_theme.dart';
+import 'widgets/adaptive_progress_indicator.dart';
 import 'widgets/google_sign_in_button.dart';
 
 /// 軌跡アイコンを描画するカスタムペインター
@@ -175,12 +176,10 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   const SizedBox(height: AppSpacing.xxl * 2),
-                  // Googleサインインボタン
+                  // Googleサインインボタン。読み込み中の印は、グラデーションの上なので白にする
+                  // （iOS でも白になるよう、色を指定できる部品を使う）
                   _isLoading
-                      ? const CircularProgressIndicator.adaptive(
-                          valueColor:
-                              AlwaysStoppedAnimation<Color>(AppTheme.onBrand),
-                        )
+                      ? const AdaptiveProgressIndicator(color: AppTheme.onBrand)
                       : SizedBox(
                           width: double.infinity,
                           child: GoogleSignInButton(
