@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:cloud_firestore/cloud_firestore.dart' show FirebaseException;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tutorial_coach_mark/tutorial_coach_mark.dart';
 import 'artwork.dart';
 import 'artwork_creation_screen.dart';
 import 'artwork_share_service.dart';
@@ -124,6 +126,11 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
 
   // 共有ページで歩いた場所（地図）を公開しているか
   bool _showLocation = false;
+
+  // 初めて開いたときのコーチマーク（#167）。出したことを端末に記録し、1 回だけ出す
+  static const String _coachMarkShownKey = 'coach_mark_artwork_detail_shown';
+  final GlobalKey _shareButtonKey = GlobalKey();
+  final GlobalKey _slideshowButtonKey = GlobalKey();
 
   @override
   void initState() {
@@ -418,6 +425,10 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
         );
       });
 
+      // 共有・スライドショーのボタンが描かれてから、初めてのときだけ案内する
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _showCoachMarkIfNeeded());
+
       // 軌跡を記録順にソート
       await _sortTrajectoriesByRecordTime();
     } catch (e) {
@@ -494,6 +505,104 @@ _currentTrajectoryIndex = -1;
         const SnackBar(content: Text('軌跡を再生できませんでした。もう一度お試しください。')),
       );
     }
+  }
+
+  // 初めて開いたときに、スライドショーと共有をコーチマークで案内する（1 回だけ。#167）
+  //
+  // 軌跡をタップして地図を見る操作は、スライドショーの説明の中で伝える
+  // （タップに反応するのは軌跡の中心の四角だけで、大きく置いた軌跡では
+  // 照らす所が線と合わないため）。見た目は記録の画面・作品の制作と同じ
+  Future<void> _showCoachMarkIfNeeded() async {
+    if (_trajectories.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_coachMarkShownKey) ?? false) return;
+    if (!mounted) return;
+    // 画面が横から入ってくる動きの途中に出すと、照らす位置がずれたままになるため、
+    // 動きが終わるのを待つ
+    await _waitForRouteTransition();
+    if (!mounted) return;
+    // 案内するボタンがまだ描かれていないときは出さない（次に開いたときに出す）
+    if (_slideshowButtonKey.currentContext == null ||
+        _shareButtonKey.currentContext == null) {
+      return;
+    }
+
+    void markShown() => prefs.setBool(_coachMarkShownKey, true);
+
+    // コーチマークは画面を覆い、その上に文字を出す（テーマの inverse の色の組）
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    Widget coachMarkText(String title, String body) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(title,
+                style: textTheme.titleLarge
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+            const SizedBox(height: AppSpacing.sm),
+            Text(body,
+                style: textTheme.bodyMedium
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+          ],
+        );
+
+    final targets = [
+      TargetFocus(
+        identify: 'slideshow_button',
+        keyTarget: _slideshowButtonKey,
+        shape: ShapeLightFocus.Circle,
+        enableOverlayTab: true,
+        contents: [
+          TargetContent(
+            align: ContentAlign.bottom,
+            child: coachMarkText('スライドショー',
+                '作品の軌跡を 1 本ずつ再生し、歩いた場所を地図で見られます。軌跡をタップすると、その 1 本だけを見られます'),
+          ),
+        ],
+      ),
+      TargetFocus(
+        identify: 'share_button',
+        keyTarget: _shareButtonKey,
+        shape: ShapeLightFocus.Circle,
+        enableOverlayTab: true,
+        contents: [
+          TargetContent(
+            align: ContentAlign.bottom,
+            child: coachMarkText('作品を共有', 'リンクを作って、アプリが無い人にもブラウザで作品を見せられます'),
+          ),
+        ],
+      ),
+    ];
+
+    TutorialCoachMark(
+      targets: targets,
+      colorShadow: colorScheme.inverseSurface,
+      textSkip: 'スキップ',
+      paddingFocus: 10,
+      opacityShadow: 0.8,
+      onFinish: markShown,
+      onSkip: () {
+        markShown();
+        return true;
+      },
+    ).show(context: context);
+  }
+
+  // この画面が開く動き（遷移のアニメーション）が終わるまで待つ
+  Future<void> _waitForRouteTransition() async {
+    final animation = ModalRoute.of(context)?.animation;
+    if (animation == null || animation.status == AnimationStatus.completed) {
+      return;
+    }
+    final finished = Completer<void>();
+    void onStatus(AnimationStatus status) {
+      if (status == AnimationStatus.forward) return;
+      animation.removeStatusListener(onStatus);
+      if (!finished.isCompleted) finished.complete();
+    }
+
+    animation.addStatusListener(onStatus);
+    await finished.future;
   }
 
   // 見出しの作品名の行数。2 行が見出しの高さに収まるときは 2 行、
@@ -1694,6 +1803,7 @@ _currentTrajectoryIndex = -1;
         actions: [
           if (_trajectories.isNotEmpty)
             IconButton(
+              key: _shareButtonKey,
               icon: _isSharing
                   ? const SizedBox(
                       width: 20,
@@ -1712,6 +1822,7 @@ _currentTrajectoryIndex = -1;
             ),
           if (_trajectories.isNotEmpty)
             IconButton(
+              key: _slideshowButtonKey,
               // 再生の操作パネルを開いている間は青くする
               isSelected: _isControlPanelVisible,
               icon: const Icon(Icons.animation_rounded),
