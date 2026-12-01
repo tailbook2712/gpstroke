@@ -54,9 +54,9 @@ class MyApp extends StatelessWidget {
       // 色・文字・形はデザイン定義書に沿ったテーマから読む
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
-      // ダークモードは、全画面の色をテーマに置き換えてから、端末の設定に従うようにする。
-      // それまではライトに固定する（色を直接書いた画面が、暗い背景で読めなくなるため）
-      themeMode: ThemeMode.light,
+      // ライトとダークは端末の設定に従う（デザイン定義書の「ダークモード」）。
+      // 作品の色（キャンバス・軌跡・スライドショー）は、どちらでも変わらない
+      themeMode: ThemeMode.system,
       // アプリの言語は日本語。Material の部品の文言（戻る・コピーなど）を日本語にし、
       // Android で漢字が中国語の字形で表示されないようにする
       locale: const Locale('ja'),
