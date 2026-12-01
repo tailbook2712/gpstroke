@@ -2,7 +2,6 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:intl/intl.dart';
 import 'package:cloud_firestore/cloud_firestore.dart' show FirebaseException;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:share_plus/share_plus.dart';
@@ -11,19 +10,28 @@ import 'artwork.dart';
 import 'artwork_creation_screen.dart';
 import 'artwork_share_service.dart';
 import 'artwork_store.dart';
+import 'theme/app_colors.dart';
+import 'theme/app_spacing.dart';
 import 'trajectory.dart';
 import 'trajectory_store.dart';
+import 'utils/display_format.dart';
 import 'utils/slideshow_order.dart';
 import 'utils/utils.dart';
 import 'polyline_painter.dart';
+import 'widgets/adaptive_dialog_action.dart';
+import 'widgets/artwork_delete_dialog.dart';
 
+/// 作品詳細：作品を大きく出し、共有・スライドショーを右上に置く
+///
+/// メニューの「作品を削除」で削除を確かめたときは、true を返して閉じる
+/// （削除はギャラリーで行い、一覧から外す）
 class ArtworkDetailScreen extends StatefulWidget {
   final Artwork artwork;
 
-  ArtworkDetailScreen({required this.artwork});
+  const ArtworkDetailScreen({super.key, required this.artwork});
 
   @override
-  _ArtworkDetailScreenState createState() => _ArtworkDetailScreenState();
+  State<ArtworkDetailScreen> createState() => _ArtworkDetailScreenState();
 }
 
 class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
@@ -38,7 +46,6 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
   List<DateTime?> _firstPointTimes = [];
 
   String _artworkName = "作品の詳細";
-  String _artworkSummary = "";
   final double canvasPadding = 20.0;
 
   List<Color> _trajectoryColors = [];
@@ -78,9 +85,6 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
   // 古い再生チェーンが await 後に UI を更新しないようにする
   int _slideshowRun = 0;
 
-  // 再生バーと設定シートの背景色（共有ページの再生バーと同じ）
-  static const Color _panelColor = Color(0xFF111318);
-
   // 再生順と再生方法（前回の選択を端末に保存して引き継ぐ）
   static const String _orderPrefKey = 'slideshow_order';
   static const String _stylePrefKey = 'slideshow_style';
@@ -100,6 +104,10 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
       _isControlPanelVisible &&
       _slideshowStyle == SlideshowStyle.reveal &&
       _playOrder.isNotEmpty;
+
+  // 軌跡の色（ふだんは strokeNormal、ハイライト中は strokeHighlight）
+  Color get _strokeColor => context.appColors.strokeNormal;
+  Color get _highlightColor => context.appColors.strokeHighlight;
 
   // デバッグフラグ
   final bool _debugMode = true;
@@ -406,16 +414,8 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
 
         _trajectoryColors = List.generate(
           _trajectories.length,
-          (_) => Colors.blue,
+          (_) => _strokeColor,
         );
-
-        // 作品名の下に表示するサマリー（共有ページのヘッダーと同じ）
-        final meta = (data['meta'] as Map<String, dynamic>?) ?? {};
-        final int totalSteps = (meta['totalSteps'] as num?)?.round() ?? 0;
-        final double totalDistance =
-            (meta['totalDistance'] as num?)?.toDouble() ?? 0.0;
-        _artworkSummary =
-            '${_trajectories.length} ストローク · ${NumberFormat('#,###').format(totalSteps)} 歩 · ${totalDistance.toStringAsFixed(2)} km';
       });
 
       // 軌跡を記録順にソート
@@ -424,7 +424,7 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
       print("キャンバス状態の読み込みエラー: $e");
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("キャンバス状態の読み込みに失敗しました: $e")),
+        const SnackBar(content: Text('作品を読み込めませんでした。もう一度お試しください。')),
       );
     }
   }
@@ -452,7 +452,7 @@ _currentTrajectoryIndex = trajectoryIndex;
         _isShowingMap = false;
         _isMapAligned = false;
         // 対象軌跡を赤色にハイライト
-        _trajectoryColors[trajectoryIndex] = Colors.red;
+        _trajectoryColors[trajectoryIndex] = _highlightColor;
         // キャッシュをクリア
         _cachedCameraPosition = null;
         _alignedCameraPosition = null;
@@ -472,7 +472,7 @@ _currentTrajectoryIndex = trajectoryIndex;
       // 軌跡の色を元に戻す
       setState(() {
         _trajectoryColors[trajectoryIndex] =
-            Colors.blue;
+            _strokeColor;
         _isSlideshowPlaying = false; // アニメーション終了
 _currentTrajectoryIndex = -1;
         _isShowingMap = false;
@@ -484,15 +484,34 @@ _currentTrajectoryIndex = -1;
         _isShowingMap = false;
         if (trajectoryIndex < _trajectoryColors.length) {
           _trajectoryColors[trajectoryIndex] =
-              Colors.blue;
+              _strokeColor;
         }
       });
 
+      debugPrint('❌ 軌跡の再生に失敗: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("アニメーションエラーが発生しました: $e")),
+        const SnackBar(content: Text('軌跡を再生できませんでした。もう一度お試しください。')),
       );
     }
+  }
+
+  // 見出しの作品名の行数。2 行が見出しの高さに収まるときは 2 行、
+  // 文字を大きくする設定で収まらないときは 1 行にする
+  int _titleMaxLines(ThemeData theme) {
+    final style = theme.textTheme.titleMedium;
+    // AppBar は見出しの文字の拡大を 1.34 倍までに抑える（Flutter の AppBar と同じ値）
+    final textScaler =
+        MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.34);
+    final lineHeight =
+        textScaler.scale(style?.fontSize ?? 16) * (style?.height ?? 1.5);
+    return lineHeight * 2 <= kToolbarHeight ? 2 : 1;
+  }
+
+  // メニューの「作品を削除」：確認してから閉じる（削除はギャラリーで行い、一覧から外す）
+  Future<void> _confirmDelete() async {
+    if (!await confirmArtworkDelete(context) || !mounted) return;
+    Navigator.pop(context, true);
   }
 
   // 共有ボタン: 共有していない作品は、地図を公開するかを選んでからリンクを作って送る。
@@ -519,17 +538,19 @@ _currentTrajectoryIndex = -1;
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.xs),
                 child: Text(
                   '作品を共有',
                   style: Theme.of(sheetContext).textTheme.titleMedium,
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
                 child: Text(
                   'リンクを知っている人は、アプリがなくてもブラウザで作品のスライドショーを見られます。',
-                  style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+                  style: _sheetNoteStyle(sheetContext),
                 ),
               ),
               _buildShowLocationTile(
@@ -537,11 +558,12 @@ _currentTrajectoryIndex = -1;
                 onChanged: (value) => setSheetState(() => showLocation = value),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
                 child: SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    icon: const Icon(Icons.share),
+                    icon: Icon(Icons.adaptive.share),
                     label: const Text('リンクを作成して共有'),
                     onPressed: () => Navigator.pop(sheetContext, true),
                   ),
@@ -556,6 +578,13 @@ _currentTrajectoryIndex = -1;
     await _shareArtwork(showLocation: showLocation);
   }
 
+  // シートの説明の文字（補足なので onSurfaceVariant）
+  TextStyle? _sheetNoteStyle(BuildContext context) {
+    final theme = Theme.of(context);
+    return theme.textTheme.bodyMedium
+        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+  }
+
   // 地図を公開するかのスイッチ（共有前のシートと共有中のシートで使う）
   //
   // [busy] の間は、共有ページを書き換え中として切り替えられなくする
@@ -564,17 +593,17 @@ _currentTrajectoryIndex = -1;
     required ValueChanged<bool> onChanged,
     bool busy = false,
   }) {
-    return SwitchListTile(
+    return SwitchListTile.adaptive(
       secondary: busy
           ? const SizedBox(
               width: 24,
               height: 24,
               child: Padding(
                 padding: EdgeInsets.all(2),
-                child: CircularProgressIndicator(strokeWidth: 2),
+                child: CircularProgressIndicator.adaptive(strokeWidth: 2),
               ),
             )
-          : const Icon(Icons.map_outlined),
+          : const Icon(Icons.map_rounded),
       title: const Text('歩いた場所（地図）を公開する'),
       subtitle: Text(busy
           ? '共有ページを書き換えています'
@@ -620,7 +649,7 @@ _currentTrajectoryIndex = -1;
       if (!mounted) return;
       final message = e is FirebaseException && e.code == 'permission-denied'
           ? '共有データの保存が許可されていません。Firestore のセキュリティルール（firestore.rules）が反映されているか確認してください。'
-          : '共有リンクの生成に失敗しました: $e';
+          : '共有リンクを作れませんでした。通信環境を確かめて、もう一度お試しください。';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message)),
       );
@@ -657,7 +686,7 @@ _currentTrajectoryIndex = -1;
             final error = await _updateShowLocation(value);
             final message = error ??
                 '${value ? '地図を公開しました' : '地図を非公開にしました'}'
-                    '（ページへの反映まで1分ほどかかることがあります）';
+                    '（ページへの反映まで 1 分ほどかかることがあります）';
             if (sheetContext.mounted) {
               setSheetState(() {
                 pendingShowLocation = null;
@@ -673,23 +702,27 @@ _currentTrajectoryIndex = -1;
 
           final busy = pendingShowLocation != null;
           final currentNotice = notice;
+          final colorScheme = Theme.of(sheetContext).colorScheme;
+          final textTheme = Theme.of(sheetContext).textTheme;
           return SafeArea(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                  padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.xs),
                   child: Text(
                     'この作品を共有中です',
                     style: Theme.of(sheetContext).textTheme.titleMedium,
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
                   child: SelectableText(
                     ArtworkShareService.buildShareUrl(shareId),
-                    style: TextStyle(fontSize: 13, color: Colors.grey[700]),
+                    style: _sheetNoteStyle(sheetContext),
                   ),
                 ),
                 _buildShowLocationTile(
@@ -699,26 +732,30 @@ _currentTrajectoryIndex = -1;
                 ),
                 if (currentNotice != null)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                    padding: const EdgeInsets.fromLTRB(
+                        AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
                     child: Text(
                       currentNotice,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: noticeIsError ? Colors.red : Colors.grey[700],
+                      style: textTheme.bodySmall?.copyWith(
+                        color: noticeIsError
+                            ? colorScheme.error
+                            : colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),
                 ListTile(
                   enabled: !busy,
-                  leading: const Icon(Icons.share),
+                  leading: Icon(Icons.adaptive.share),
                   title: const Text('リンクをもう一度送る'),
                   onTap: () => Navigator.pop(sheetContext, 'resend'),
                 ),
+                // 取り消せない操作なので error の色（押した後に確認のダイアログを挟む）
                 ListTile(
                   enabled: !busy,
-                  leading: const Icon(Icons.link_off, color: Colors.red),
-                  title: const Text('共有を停止',
-                      style: TextStyle(color: Colors.red)),
+                  leading:
+                      Icon(Icons.link_off_rounded, color: colorScheme.error),
+                  title:
+                      Text('共有を停止', style: TextStyle(color: colorScheme.error)),
                   subtitle: const Text('このリンクで作品を見られなくなります'),
                   onTap: () => Navigator.pop(sheetContext, 'stop'),
                 ),
@@ -735,22 +772,24 @@ _currentTrajectoryIndex = -1;
 
   // 地図を公開する前に確かめる
   Future<bool> _confirmShowLocation() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAdaptiveDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => AlertDialog.adaptive(
         title: const Text('歩いた場所を公開しますか？'),
         content: const Text(
           'このリンクを知っている人は、各ストロークを歩いた場所を地図で見られるようになります。\n'
           '自宅の周りなど、知られたくない場所がないか確かめてください。',
         ),
         actions: [
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: 'キャンセル',
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('キャンセル'),
           ),
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '公開',
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('公開'),
           ),
         ],
       ),
@@ -774,7 +813,7 @@ _currentTrajectoryIndex = -1;
       return null;
     } catch (e) {
       print("❌ 地図の公開設定の変更に失敗: $e");
-      return '地図の公開設定を変えられませんでした: $e';
+      return '地図の公開設定を変えられませんでした。通信環境を確かめて、もう一度お試しください。';
     } finally {
       if (mounted) setState(() => _isSharing = false);
     }
@@ -782,24 +821,26 @@ _currentTrajectoryIndex = -1;
 
   // 確認してから共有を停止する
   Future<void> _confirmStopSharing() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAdaptiveDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => AlertDialog.adaptive(
         title: const Text('共有を停止しますか？'),
         content: const Text(
           'このリンクを知っている人は、作品を見られなくなります'
-          '（反映まで1分ほどかかることがあります）。\n'
+          '（反映まで 1 分ほどかかることがあります）。\n'
           'もう一度共有すると、新しいリンクになります。',
         ),
         actions: [
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: 'キャンセル',
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('キャンセル'),
           ),
-          TextButton(
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '停止',
+            isDestructive: true,
             onPressed: () => Navigator.pop(dialogContext, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('停止'),
           ),
         ],
       ),
@@ -821,7 +862,9 @@ _currentTrajectoryIndex = -1;
       print("❌ 共有の停止に失敗: $e");
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('共有を停止できませんでした: $e')),
+        const SnackBar(
+          content: Text('共有を停止できませんでした。通信環境を確かめて、もう一度お試しください。'),
+        ),
       );
     } finally {
       if (mounted) setState(() => _isSharing = false);
@@ -863,7 +906,7 @@ _currentTrajectoryIndex = -1;
     setState(() {
       _trajectoryColors = List.generate(
         _trajectories.length,
-        (_) => Colors.blue,
+        (_) => _strokeColor,
       );
     });
   }
@@ -967,7 +1010,7 @@ _currentTrajectoryIndex = -1;
       _currentTrajectoryIndex = index - 1;
       _trajectoryColors = List.generate(
         _trajectories.length,
-        (_) => Colors.blue,
+        (_) => _strokeColor,
       );
     });
 
@@ -995,7 +1038,7 @@ _currentTrajectoryIndex = -1;
   }
 
   // 速度表示のテキストを取得
-  String _getSpeedText() => '$_playbackSpeed倍速';
+  String _getSpeedText() => '$_playbackSpeed 倍速';
 
   // Web Mercator対応の地図データ準備
   Future<void> _prepareMapData(int actualTrajectoryIndex) async {
@@ -1056,7 +1099,8 @@ _currentTrajectoryIndex = -1;
         Polyline(
           polylineId: PolylineId('route_$actualTrajectoryIndex'),
           points: polylinePoints,
-          color: Colors.red.withOpacity(0.4), // 透明度を0.9から0.4に変更してより薄く
+          // 地図に重ねる軌跡は作品の色（ハイライトと同じ赤を薄く）
+          color: _highlightColor.withValues(alpha: 0.4),
           width: baseLineWidth.round(),
         )
       };
@@ -1136,7 +1180,7 @@ _currentTrajectoryIndex = -1;
       maxLat: maxLat,
       minLon: minLng,
       maxLon: maxLng,
-      color: Colors.blue,
+      color: _strokeColor,
       preserveAspectRatio: true,
       strokeWidth: 4.0,
     );
@@ -1416,6 +1460,14 @@ _currentTrajectoryIndex = -1;
     });
   }
 
+  // 整列した位置にカメラを移す（動きを減らす設定では、動かさずにすぐ移す）
+  Future<void> _moveCameraToAligned() {
+    final update = CameraUpdate.newCameraPosition(_alignedCameraPosition!);
+    return MediaQuery.disableAnimationsOf(context)
+        ? _mapController!.moveCamera(update)
+        : _mapController!.animateCamera(update);
+  }
+
   // 精密地図整列の実行
   Future<void> _alignMapPrecisely() async {
     if (_mapController == null || _alignedCameraPosition == null) return;
@@ -1431,9 +1483,7 @@ _currentTrajectoryIndex = -1;
     await _mapAlignmentController.forward();
 
     // カメラを精密位置に移動（速度調整されたアニメーション）
-    await _mapController!.animateCamera(
-      CameraUpdate.newCameraPosition(_alignedCameraPosition!),
-    );
+    await _moveCameraToAligned();
 
     // 整列完了の待機時間（速度調整）
     await Future.delayed(_getScaledDuration(Duration(milliseconds: 200)));
@@ -1461,9 +1511,7 @@ _currentTrajectoryIndex = -1;
     await _mapAlignmentController.forward();
 
     // カメラを精密位置に移動
-    await _mapController!.animateCamera(
-      CameraUpdate.newCameraPosition(_alignedCameraPosition!),
-    );
+    await _moveCameraToAligned();
 
     // 整列完了の待機時間（固定速度）
     await Future.delayed(Duration(milliseconds: 200));
@@ -1495,7 +1543,7 @@ _currentTrajectoryIndex = -1;
         _currentTrajectoryDetails = null;
         _trajectoryColors = List.generate(
           _trajectories.length,
-          (_) => Colors.blue,
+          (_) => _strokeColor,
         );
       });
       return;
@@ -1518,7 +1566,7 @@ _currentTrajectoryIndex = -1;
     setState(() {
       _currentTrajectoryIndex = nextStepIndex;
       // ハイライトする軌跡を赤色に変更
-      _trajectoryColors[actualTrajectoryIndex] = Colors.red;
+      _trajectoryColors[actualTrajectoryIndex] = _highlightColor;
       // 新しい軌跡に変わったのでキャッシュをクリア
       _cachedCameraPosition = null;
       _alignedCameraPosition = null;
@@ -1547,7 +1595,7 @@ _currentTrajectoryIndex = -1;
 
     // 軌跡の色を元に戻す
     setState(() {
-      _trajectoryColors[actualTrajectoryIndex] = Colors.blue;
+      _trajectoryColors[actualTrajectoryIndex] = _strokeColor;
     });
 
     // 速度に応じた次の軌跡への遷移の待機
@@ -1627,23 +1675,21 @@ _currentTrajectoryIndex = -1;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final appColors = context.appColors;
+    // 「動きを減らす」の設定では、地図のフェードや軌跡が浮かび上がる演出をやめる
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              _artworkName,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-              overflow: TextOverflow.ellipsis,
-            ),
-            if (_artworkSummary.isNotEmpty)
-              Text(
-                _artworkSummary,
-                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-                overflow: TextOverflow.ellipsis,
-              ),
-          ],
+        // 見出しは作品名だけにする（右上のボタンが 3 つあり、補足まで入れると切れるため。
+        // ストローク数・歩数・距離は、ギャラリーのカードで見られる）。
+        // 長い名前も読めるよう、作品名の大きさ（titleMedium）で 2 行まで出す
+        title: Text(
+          _artworkName,
+          maxLines: _titleMaxLines(theme),
+          textAlign: TextAlign.center,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium,
         ),
         actions: [
           if (_trajectories.isNotEmpty)
@@ -1652,21 +1698,23 @@ _currentTrajectoryIndex = -1;
                   ? const SizedBox(
                       width: 20,
                       height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator.adaptive(strokeWidth: 2),
                     )
-                  // 共有中の作品は、緑の点で分かるようにする
+                  // 共有中の作品は、緑の点（success）で分かるようにする
                   : Badge(
                       isLabelVisible: _shareId != null,
                       smallSize: 9,
-                      backgroundColor: Colors.green,
-                      child: const Icon(Icons.share),
+                      backgroundColor: appColors.success,
+                      child: Icon(Icons.adaptive.share),
                     ),
               tooltip: _shareId != null ? '共有中' : '作品を共有',
               onPressed: _isSharing ? null : _onSharePressed,
             ),
           if (_trajectories.isNotEmpty)
             IconButton(
-              icon: const Icon(Icons.animation),
+              // 再生の操作パネルを開いている間は青くする
+              isSelected: _isControlPanelVisible,
+              icon: const Icon(Icons.animation_rounded),
               tooltip: 'スライドショー',
               onPressed: () {
                 setState(() =>
@@ -1679,12 +1727,29 @@ _currentTrajectoryIndex = -1;
                 }
               },
             ),
+          // 取り消せない操作（作品の削除）はメニューにまとめる
+          PopupMenuButton<String>(
+            tooltip: 'メニュー',
+            icon: Icon(Icons.adaptive.more),
+            onSelected: (value) {
+              if (value == 'delete') _confirmDelete();
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                value: 'delete',
+                child: Text(
+                  '作品を削除',
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
       body: Container(
         width: double.infinity,
         height: double.infinity,
-        color: Colors.grey[200],
+        color: appColors.canvasBackground,
         child: Stack(
           children: [
             // 背景地図表示（Web Mercator対応版）
@@ -1697,11 +1762,15 @@ _currentTrajectoryIndex = -1;
                   ]),
                   builder: (context, child) {
                     // より自然なアニメーション計算
-                    double opacity = _mapTransitionController.value * 0.85;
+                    // （動きを減らす設定では、フェードせずに出し入れする）
+                    final double transition = reduceMotion
+                        ? (_mapTransitionController.value > 0 ? 1.0 : 0.0)
+                        : _mapTransitionController.value;
+                    double opacity = transition * 0.85;
 
-                    // 地図整列の微細なスケールエフェクト
+                    // 地図整列の微細なスケールエフェクト（動きを減らす設定では使わない）
                     double scale = 1.0;
-                    if (_isMapAligned) {
+                    if (_isMapAligned && !reduceMotion) {
                       // より滑らかなスケールアニメーション
                       double progress = Curves.easeOutCubic
                           .transform(_mapAlignmentController.value);
@@ -1795,7 +1864,8 @@ _currentTrajectoryIndex = -1;
                 ),
               );
 
-              if (isAppearing) {
+              // 動きを減らす設定では、浮かび上がらせずにそのまま出す
+              if (isAppearing && !reduceMotion) {
                 // ハイライト時間の前半で、少し縮んだ状態から浮かび上がる
                 stroke = AnimatedBuilder(
                   animation: _highlightController,
@@ -1855,155 +1925,211 @@ _currentTrajectoryIndex = -1;
     );
   }
 
-  static const TextStyle _infoTextStyle =
-      TextStyle(color: Colors.white70, fontSize: 12);
-
-  // 記録日時・歩数・距離カード（共有ページの info-card と同じ見た目）
+  // 記録日時・歩数・距離カード（共有ページの info-card と同じ構成）
   Widget _buildInfoCard() {
+    final textTheme = Theme.of(context).textTheme;
+    final appColors = context.appColors;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final details = _currentTrajectoryDetails!;
     final int steps = (details['steps'] as num?)?.round() ?? 0;
     final double distance = (details['distance'] as num?)?.toDouble() ?? 0.0;
+    const tabularFigures = [FontFeature.tabularFigures()];
+    final valueStyle = textTheme.bodyMedium?.copyWith(
+      color: appColors.onSlideshow.withValues(alpha: 0.7),
+      fontFeatures: tabularFigures,
+    );
     return AnimatedBuilder(
       animation: _mapTransitionController,
       builder: (context, child) => Opacity(
-        opacity: _mapTransitionController.value,
+        // 動きを減らす設定では、フェードせずに出し入れする
+        opacity: reduceMotion
+            ? (_mapTransitionController.value > 0 ? 1.0 : 0.0)
+            : _mapTransitionController.value,
         child: child,
       ),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
         decoration: BoxDecoration(
-          color: Colors.black.withOpacity(0.72),
-          borderRadius: BorderRadius.circular(12),
+          color: appColors.slideshowBackground.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(AppRadius.medium),
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceAround,
-          children: [
-            Text(
-              _formatDate(details['date']),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
+        // 文字を大きくしても収まるよう、入りきらないときは折り返す
+        child: SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: WrapAlignment.spaceAround,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: AppSpacing.md,
+            runSpacing: AppSpacing.xs,
+            children: [
+              Text(
+                _formatDate(details['date']),
+                style: textTheme.labelLarge?.copyWith(
+                  color: appColors.onSlideshow,
+                  fontFeatures: tabularFigures,
+                ),
               ),
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.directions_walk,
-                    size: 14, color: Color(0xFF64B5F6)),
-                const SizedBox(width: 4),
-                Text('${NumberFormat('#,###').format(steps)} 歩',
-                    style: _infoTextStyle),
-              ],
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.straighten,
-                    size: 14, color: Color(0xFF81C784)),
-                const SizedBox(width: 4),
-                Text('${distance.toStringAsFixed(2)} km',
-                    style: _infoTextStyle),
-              ],
-            ),
-          ],
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.directions_walk_rounded,
+                      size: 20, color: appColors.stepsAccent),
+                  const SizedBox(width: AppSpacing.xs),
+                  Text(formatSteps(steps), style: valueStyle),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.straighten_rounded,
+                      size: 20, color: appColors.distanceAccent),
+                  const SizedBox(width: AppSpacing.xs),
+                  Text(formatDistanceKm(distance), style: valueStyle),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
+
+  // 進行バーの線の太さと、押せる高さ（線だけだと細くて押しにくいため、上下に広げる）
+  static const double _progressBarHeight = 4;
+  static const double _progressHitHeight = 32;
 
   // 再生コントロールパネル（共有ページの controls と同じ構成）
   Widget _buildControlPanel() {
+    final theme = Theme.of(context);
+    final appColors = context.appColors;
+    final onSlideshow = appColors.onSlideshow;
     final int strokeCount = _playOrder.length;
     final int current = _currentTrajectoryIndex;
-    return Container(
-      width: double.infinity,
-      color: _panelColor,
-      padding: EdgeInsets.fromLTRB(
-          16, 10, 16, 14 + MediaQuery.of(context).padding.bottom),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 進行バー（ストロークごとのセグメント。タップでそのストロークへ移動）
-          Row(
-            children: List.generate(strokeCount, (i) {
-              final Color color = i < current
-                  ? Colors.white
-                  : i == current
-                      ? const Color(0xFFFF5252)
-                      : Colors.white.withOpacity(0.22);
-              return Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _seekToTrajectory(i),
-                  child: Padding(
-                    padding: EdgeInsets.only(
-                      left: i == 0 ? 0 : 2,
-                      right: i == strokeCount - 1 ? 0 : 2,
-                      top: 6,
-                      bottom: 6,
-                    ),
-                    child: Container(
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: color,
-                        borderRadius: BorderRadius.circular(2),
+    const double barPadding = (_progressHitHeight - _progressBarHeight) / 2;
+    // 設定シートのドラッグハンドルを暗い面の上でも見える色にするため、
+    // 設定シートはこのテーマの下（パネルの中）から開く
+    return Theme(
+      data: theme.copyWith(
+        bottomSheetTheme: theme.bottomSheetTheme.copyWith(
+          dragHandleColor: onSlideshow.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Builder(
+        builder: (panelContext) => Container(
+          width: double.infinity,
+          color: appColors.slideshowBackground,
+          padding: EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.xs,
+              AppSpacing.lg,
+              AppSpacing.md + MediaQuery.paddingOf(context).bottom),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 進行バー（ストロークごとのセグメント。タップでそのストロークへ移動）
+              Row(
+                children: List.generate(strokeCount, (i) {
+                  final Color color = i < current
+                      ? onSlideshow
+                      : i == current
+                          ? appColors.strokeHighlight
+                          : onSlideshow.withValues(alpha: 0.22);
+                  return Expanded(
+                    child: Semantics(
+                      button: true,
+                      label: 'ストローク ${i + 1} へ移動',
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => _seekToTrajectory(i),
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            left: i == 0 ? 0 : AppSpacing.xs / 2,
+                            right: i == strokeCount - 1 ? 0 : AppSpacing.xs / 2,
+                            top: barPadding,
+                            bottom: barPadding,
+                          ),
+                          child: Container(
+                            height: _progressBarHeight,
+                            decoration: BoxDecoration(
+                              color: color,
+                              borderRadius:
+                                  BorderRadius.circular(_progressBarHeight / 2),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-              );
-            }),
-          ),
-          const SizedBox(height: 4),
-          // 狭い画面ではみ出さないよう、ボタン列ごと縮めて収める
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildRoundButton(Icons.chevron_left, _showPrevStroke),
-                const SizedBox(width: 6),
-                _buildRoundButton(
-                  _isSlideshowPlaying ? Icons.pause : Icons.play_arrow,
-                  _togglePlayback,
-                ),
-                const SizedBox(width: 6),
-                _buildRoundButton(Icons.chevron_right, _showNextStroke),
-                const SizedBox(width: 6),
-                SizedBox(
-                  width: 56,
-                  child: Text(
-                    // 最後まで再生した後は「N / N」と表示する
-                    '${current < 0 ? '-' : math.min(current + 1, strokeCount)} / $strokeCount',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.white.withOpacity(0.65),
-                      fontSize: 13,
+                  );
+                }),
+              ),
+              // 狭い画面ではみ出さないよう、ボタン列ごと縮めて収める
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildRoundButton(
+                      icon: Icons.chevron_left_rounded,
+                      tooltip: '前のストローク',
+                      onPressed: _showPrevStroke,
                     ),
-                  ),
+                    const SizedBox(width: AppSpacing.xs),
+                    _buildRoundButton(
+                      icon: _isSlideshowPlaying
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      tooltip: _isSlideshowPlaying ? '一時停止' : '再生',
+                      onPressed: _togglePlayback,
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    _buildRoundButton(
+                      icon: Icons.chevron_right_rounded,
+                      tooltip: '次のストローク',
+                      onPressed: _showNextStroke,
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    SizedBox(
+                      width: 56,
+                      child: Text(
+                        // 最後まで再生した後は「N / N」と表示する
+                        '${current < 0 ? '-' : math.min(current + 1, strokeCount)} / $strokeCount',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: onSlideshow.withValues(alpha: 0.65),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Tooltip(
+                      message: '再生速度',
+                      child: _buildPillButton(
+                          label: _getSpeedText(), onPressed: _increaseSpeed),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    // 再生順・再生方法の設定
+                    _buildRoundButton(
+                      icon: Icons.settings_rounded,
+                      tooltip: '再生順・再生方法',
+                      onPressed: () => _openSlideshowSettings(panelContext),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                _buildPillButton(
-                    label: _getSpeedText(), onPressed: _increaseSpeed),
-                const SizedBox(width: 6),
-                // 再生順・再生方法の設定
-                _buildRoundButton(Icons.settings, _openSlideshowSettings),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
-  // 再生順・再生方法を選ぶシート（再生バーと同じ色・同じ形のボタン）。
-  // 選ぶとすぐに反映して先頭から再生し直す。両方まとめて変えられるよう、
-  // 選んでもシートは閉じない
   // 再生順・再生方法の設定シート。
   // シートを開いている間は再生を止め、選んだ内容はシートを閉じたときに反映する
   // （選ぶたびに最初から再生し直さないため）
-  Future<void> _openSlideshowSettings() async {
+  //
+  // [panelContext] は再生パネルの中の context（暗い面用のドラッグハンドルの色を引き継ぐ）
+  Future<void> _openSlideshowSettings(BuildContext panelContext) async {
     final bool wasPlaying = _isSlideshowPlaying;
     if (wasPlaying) _pauseSlideshow();
 
@@ -2011,48 +2137,40 @@ _currentTrajectoryIndex = -1;
     SlideshowStyle style = _slideshowStyle;
 
     await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: _panelColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
+      context: panelContext,
+      backgroundColor: context.appColors.slideshowBackground,
+      showDragHandle: true,
       builder: (sheetContext) => StatefulBuilder(
         builder: (sheetContext, setSheetState) {
           return SafeArea(
             top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(0.22),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+            // シートは中身の幅に縮むため、横幅いっぱいに広げる
+            child: SizedBox(
+              width: double.infinity,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.lg),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildOptionGroup<SlideshowOrder>(
+                      title: '再生順',
+                      values: SlideshowOrder.values,
+                      selected: order,
+                      labelOf: (o) => o.label,
+                      onSelected: (o) => setSheetState(() => order = o),
                     ),
-                  ),
-                  const SizedBox(height: 14),
-                  _buildOptionGroup<SlideshowOrder>(
-                    title: '再生順',
-                    values: SlideshowOrder.values,
-                    selected: order,
-                    labelOf: (o) => o.label,
-                    onSelected: (o) => setSheetState(() => order = o),
-                  ),
-                  const SizedBox(height: 18),
-                  _buildOptionGroup<SlideshowStyle>(
-                    title: '再生方法',
-                    values: SlideshowStyle.values,
-                    selected: style,
-                    labelOf: (st) => st.label,
-                    onSelected: (st) => setSheetState(() => style = st),
-                  ),
-                ],
+                    const SizedBox(height: AppSpacing.xl),
+                    _buildOptionGroup<SlideshowStyle>(
+                      title: '再生方法',
+                      values: SlideshowStyle.values,
+                      selected: style,
+                      labelOf: (st) => st.label,
+                      onSelected: (st) => setSheetState(() => style = st),
+                    ),
+                  ],
+                ),
               ),
             ),
           );
@@ -2070,7 +2188,7 @@ _currentTrajectoryIndex = -1;
     }
   }
 
-  // 設定シート内の選択肢の一群（選択中は白地）
+  // 設定シート内の選択肢の一群（選択中は明るい地）
   Widget _buildOptionGroup<T>({
     required String title,
     required List<T> values,
@@ -2084,12 +2202,13 @@ _currentTrajectoryIndex = -1;
       children: [
         Text(
           title,
-          style: TextStyle(color: Colors.white.withOpacity(0.65), fontSize: 13),
+          style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: context.appColors.onSlideshow.withValues(alpha: 0.65)),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: AppSpacing.sm),
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
           children: values
               .map((v) => _buildPillButton(
                     label: labelOf(v),
@@ -2102,41 +2221,51 @@ _currentTrajectoryIndex = -1;
     );
   }
 
-  // 再生バーの文字ボタン（速度ボタン・設定シートの選択肢）。selected は白地で示す
+  // 再生バーの文字ボタン（速度ボタン・設定シートの選択肢）。選択中は明るい地で示す
+  //
+  // [selected] を渡したときは選択肢として扱い、読み上げでも選択中かどうかを伝える
   Widget _buildPillButton({
     required String label,
     required VoidCallback onPressed,
-    bool selected = false,
+    bool? selected,
   }) {
-    return TextButton(
-      onPressed: onPressed,
-      style: TextButton.styleFrom(
-        foregroundColor: selected ? _panelColor : Colors.white,
-        backgroundColor:
-            selected ? Colors.white : Colors.white.withOpacity(0.12),
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        minimumSize: const Size(0, 40),
-        shape: const StadiumBorder(),
-      ),
-      child: Text(
-        label,
-        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+    final appColors = context.appColors;
+    final isSelected = selected ?? false;
+    return Semantics(
+      selected: selected,
+      inMutuallyExclusiveGroup: selected == null ? null : true,
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: isSelected
+              ? appColors.slideshowBackground
+              : appColors.onSlideshow,
+          backgroundColor: isSelected
+              ? appColors.onSlideshow
+              : appColors.onSlideshow.withValues(alpha: 0.12),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+          minimumSize: const Size(0, 40),
+          shape: const StadiumBorder(),
+        ),
+        child: Text(label),
       ),
     );
   }
 
-  Widget _buildRoundButton(IconData icon, VoidCallback onTap) {
-    return Material(
-      color: Colors.white.withOpacity(0.12),
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: SizedBox(
-          width: 40,
-          height: 40,
-          child: Icon(icon, color: Colors.white, size: 22),
-        ),
+  // 再生バーの丸いボタン（見た目は 40、指で触れる範囲は 48）
+  Widget _buildRoundButton({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) {
+    final onSlideshow = context.appColors.onSlideshow;
+    return IconButton(
+      icon: Icon(icon),
+      tooltip: tooltip,
+      onPressed: onPressed,
+      style: IconButton.styleFrom(
+        backgroundColor: onSlideshow.withValues(alpha: 0.12),
+        foregroundColor: onSlideshow,
       ),
     );
   }
@@ -2170,7 +2299,7 @@ _currentTrajectoryIndex = -1;
       maxLat: trajectory.maxLat,
       minLon: trajectory.minLon,
       maxLon: trajectory.maxLon,
-      color: Colors.blue,
+      color: _strokeColor,
       preserveAspectRatio: true,
       strokeWidth: 4.0,
     );
@@ -2370,7 +2499,7 @@ _currentTrajectoryIndex = -1;
       maxLat: trajectory.maxLat,
       minLon: trajectory.minLon,
       maxLon: trajectory.maxLon,
-      color: Colors.blue,
+      color: _strokeColor,
       preserveAspectRatio: true,
       strokeWidth: 4.0,
     );

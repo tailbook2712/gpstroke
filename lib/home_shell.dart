@@ -120,7 +120,9 @@ class _HomeShellState extends State<HomeShell> {
           onWalkRoute: _actions.walkRoute,
         ),
       HomeTab.importTrajectories => GarminImportScreen(),
-      HomeTab.gallery => ArtworkListScreen(),
+      HomeTab.gallery => ArtworkListScreen(
+          onOpenCreation: () => _actions.openTab(HomeTab.create),
+        ),
       // 記録のタブは _buildRecordTab で作り、常に残しておく
       HomeTab.record => const SizedBox.shrink(),
     };

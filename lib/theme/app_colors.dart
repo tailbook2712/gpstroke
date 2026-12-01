@@ -19,6 +19,7 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.strokeHighlight,
     required this.canvasBackground,
     required this.slideshowBackground,
+    required this.onSlideshow,
     required this.stepsAccent,
     required this.distanceAccent,
     required this.suggestedRoute,
@@ -62,6 +63,7 @@ class AppColors extends ThemeExtension<AppColors> {
       strokeHighlight: const Color(0xFFF44336),
       canvasBackground: const Color(0xFFEEEEEE),
       slideshowBackground: const Color(0xFF111318),
+      onSlideshow: const Color(0xFFF2F2F2),
       stepsAccent: const Color(0xFF64B5F6),
       distanceAccent: const Color(0xFF81C784),
       suggestedRoute: const Color(0xFF4CAF50),
@@ -92,14 +94,19 @@ class AppColors extends ThemeExtension<AppColors> {
   /// キャンバス・地図上の軌跡
   final Color strokeNormal;
 
-  /// スライドショーのハイライト
+  /// スライドショーのハイライトと、進行バーの今の位置
   final Color strokeHighlight;
 
   /// 作品のキャンバスの背景
   final Color canvasBackground;
 
-  /// スライドショーの背景と操作パネル（共有ページの --bg と同じ）
+  /// スライドショーの背景と操作パネル、設定シート（共有ページの --bg と同じ）。
+  /// 地図の上に出す記録日時などのカードは、この色を透かす
   final Color slideshowBackground;
+
+  /// スライドショーの操作パネルと設定シートの上の文字とアイコン（共有ページの --text と同じ）。
+  /// 薄い文字・ボタンの下地・進行バーのまだ再生していない部分は、この色を透かして作る
+  final Color onSlideshow;
 
   /// 記録情報の歩数のアイコン
   final Color stepsAccent;
@@ -140,6 +147,7 @@ class AppColors extends ThemeExtension<AppColors> {
     Color? strokeHighlight,
     Color? canvasBackground,
     Color? slideshowBackground,
+    Color? onSlideshow,
     Color? stepsAccent,
     Color? distanceAccent,
     Color? suggestedRoute,
@@ -162,6 +170,7 @@ class AppColors extends ThemeExtension<AppColors> {
         strokeHighlight: strokeHighlight ?? this.strokeHighlight,
         canvasBackground: canvasBackground ?? this.canvasBackground,
         slideshowBackground: slideshowBackground ?? this.slideshowBackground,
+        onSlideshow: onSlideshow ?? this.onSlideshow,
         stepsAccent: stepsAccent ?? this.stepsAccent,
         distanceAccent: distanceAccent ?? this.distanceAccent,
         suggestedRoute: suggestedRoute ?? this.suggestedRoute,
@@ -190,6 +199,7 @@ class AppColors extends ThemeExtension<AppColors> {
       strokeHighlight: mix(strokeHighlight, other.strokeHighlight),
       canvasBackground: mix(canvasBackground, other.canvasBackground),
       slideshowBackground: mix(slideshowBackground, other.slideshowBackground),
+      onSlideshow: mix(onSlideshow, other.onSlideshow),
       stepsAccent: mix(stepsAccent, other.stepsAccent),
       distanceAccent: mix(distanceAccent, other.distanceAccent),
       suggestedRoute: mix(suggestedRoute, other.suggestedRoute),
