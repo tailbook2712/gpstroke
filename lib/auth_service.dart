@@ -3,7 +3,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-/// 認証サービス（Google Sign-In + Firebase Auth）
+/// 認証サービス（Google、メールアドレスとパスワード + Firebase Auth）
 class AuthService {
   static final AuthService _instance = AuthService._internal();
   factory AuthService() => _instance;
@@ -27,43 +27,76 @@ class AuthService {
   Stream<User?> get authStateChanges => _auth.authStateChanges();
 
   /// Googleアカウントでサインイン
+  ///
+  /// キャンセルしたときは null を返す（google_sign_in がキャンセルを null にする）。
+  /// 通信できないなどで失敗したときは、例外をそのまま投げる（画面でキャンセルと分けて伝えるため）
   Future<User?> signInWithGoogle() async {
-    try {
-      // Googleサインインフローを開始
-      final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
-      if (googleUser == null) {
-        // ユーザーがサインインをキャンセルした場合
-        print('⚠ Googleサインインがキャンセルされました');
-        return null;
-      }
-
-      // Google認証情報を取得
-      final GoogleSignInAuthentication googleAuth =
-          await googleUser.authentication;
-
-      // Firebase用の認証情報を作成
-      final credential = GoogleAuthProvider.credential(
-        accessToken: googleAuth.accessToken,
-        idToken: googleAuth.idToken,
-      );
-
-      // Firebaseでサインイン
-      final UserCredential userCredential = await _auth.signInWithCredential(
-        credential,
-      );
-      final User? user = userCredential.user;
-
-      if (user != null) {
-        // Firestoreにユーザー情報を保存・更新
-        await _saveUserToFirestore(user);
-        print('✅ Googleサインイン成功: ${user.displayName} (${user.uid})');
-      }
-
-      return user;
-    } catch (e) {
-      print('❌ Googleサインインエラー: $e');
+    // Googleサインインフローを開始
+    final GoogleSignInAccount? googleUser = await _googleSignIn.signIn();
+    if (googleUser == null) {
+      // ユーザーがサインインをキャンセルした場合
+      print('⚠ Googleサインインがキャンセルされました');
       return null;
     }
+
+    // Google認証情報を取得
+    final GoogleSignInAuthentication googleAuth =
+        await googleUser.authentication;
+
+    // Firebase用の認証情報を作成
+    final credential = GoogleAuthProvider.credential(
+      accessToken: googleAuth.accessToken,
+      idToken: googleAuth.idToken,
+    );
+
+    // Firebaseでサインイン
+    final UserCredential userCredential = await _auth.signInWithCredential(
+      credential,
+    );
+    final User? user = userCredential.user;
+
+    if (user != null) {
+      // Firestoreにユーザー情報を保存・更新
+      await _saveUserToFirestore(user);
+      print('✅ Googleサインイン成功: ${user.displayName} (${user.uid})');
+    }
+
+    return user;
+  }
+
+  /// メールアドレスとパスワードでログイン
+  ///
+  /// 失敗したときは [FirebaseAuthException] を投げる（code で理由が分かる）
+  Future<User?> signInWithEmail(String email, String password) async {
+    final userCredential = await _auth.signInWithEmailAndPassword(
+      email: email.trim(),
+      password: password,
+    );
+    final user = userCredential.user;
+    if (user != null) await _saveUserToFirestore(user);
+    return user;
+  }
+
+  /// メールアドレスとパスワードでアカウントを作る（作ると、そのままログインした状態になる）
+  ///
+  /// 失敗したときは [FirebaseAuthException] を投げる（code で理由が分かる）
+  Future<User?> registerWithEmail(String email, String password) async {
+    final userCredential = await _auth.createUserWithEmailAndPassword(
+      email: email.trim(),
+      password: password,
+    );
+    final user = userCredential.user;
+    if (user != null) await _saveUserToFirestore(user);
+    return user;
+  }
+
+  /// パスワードを再設定するためのリンクを、メールで送る（メールは日本語）
+  ///
+  /// 登録されていないメールアドレスでも、Firebase の設定によっては失敗にならない
+  /// （登録の有無を他人に知られないため）
+  Future<void> sendPasswordResetEmail(String email) async {
+    await _auth.setLanguageCode('ja');
+    await _auth.sendPasswordResetEmail(email: email.trim());
   }
 
   /// サインアウト
