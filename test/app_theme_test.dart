@@ -44,6 +44,7 @@ void main() {
       expect(light.strokeHighlight, const Color(0xFFF44336));
       expect(light.canvasBackground, const Color(0xFFEEEEEE));
       expect(light.slideshowBackground, const Color(0xFF111318));
+      expect(light.onSlideshow, const Color(0xFFF2F2F2));
       expect(light.stepsAccent, const Color(0xFF64B5F6));
       expect(light.distanceAccent, const Color(0xFF81C784));
       expect(light.suggestedRoute, const Color(0xFF4CAF50));
@@ -57,6 +58,7 @@ void main() {
       expect(dark.strokeHighlight, light.strokeHighlight);
       expect(dark.canvasBackground, light.canvasBackground);
       expect(dark.slideshowBackground, light.slideshowBackground);
+      expect(dark.onSlideshow, light.onSlideshow);
       expect(dark.stepsAccent, light.stepsAccent);
       expect(dark.distanceAccent, light.distanceAccent);
       expect(dark.suggestedRoute, light.suggestedRoute);
