@@ -21,6 +21,9 @@
       "api_key": [
         {
           "current_key": "AIzaSyC6DJzKfyXr3Fo7bRZbVC8gImRV_D0w9LM"
+        },
+        {
+          "current_key": "AIzaSyBlXxER071TIHaSXPYmMQSJ1ihRWmQRCXE"
         }
       ],
       "services": {
@@ -65,6 +68,64 @@
       "api_key": [
         {
           "current_key": "AIzaSyC6DJzKfyXr3Fo7bRZbVC8gImRV_D0w9LM"
+        },
+        {
+          "current_key": "AIzaSyBlXxER071TIHaSXPYmMQSJ1ihRWmQRCXE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "36151156004-ki2gh4scu1d2kgsud2k98eifutrtr3kh.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "36151156004-of566rvj7394eakf5vt043dbj0c11j4k.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.walkTrackerApp"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:36151156004:android:40288c54e1e4d5e34f27b1",
+        "android_client_info": {
+          "package_name": "jp.ac.fun.tsukalab.gpstroke"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "36151156004-7tbppd33k3p76akv5nf395iohloermbv.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "jp.ac.fun.tsukalab.gpstroke",
+            "certificate_hash": "b2be0b4100dcafebd4e17e58704abbcc47f4a118"
+          }
+        },
+        {
+          "client_id": "36151156004-p9potpr3sjcf178g3lfhi0ol76v5of4c.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "jp.ac.fun.tsukalab.gpstroke",
+            "certificate_hash": "967af41fd9b8eab22334722243a89fc638943044"
+          }
+        },
+        {
+          "client_id": "36151156004-ki2gh4scu1d2kgsud2k98eifutrtr3kh.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC6DJzKfyXr3Fo7bRZbVC8gImRV_D0w9LM"
+        },
+        {
+          "current_key": "AIzaSyBlXxER071TIHaSXPYmMQSJ1ihRWmQRCXE"
         }
       ],
       "services": {

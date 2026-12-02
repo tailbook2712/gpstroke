@@ -1,4 +1,4 @@
-package com.example.walk_tracker_app
+package jp.ac.`fun`.tsukalab.gpstroke
 
 import android.Manifest
 import android.content.pm.PackageManager
