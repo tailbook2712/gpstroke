@@ -33,25 +33,27 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Apple WatchやGarminで記録したワークアウトのルートを軌跡として取り込むために，ヘルスケアのデータを読み取ります。</string>
+	<string>Apple Watch で記録したワークアウトを軌跡としてインポートするために、ワークアウトとワークアウトルートを読み取ります。</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>このアプリはヘルスケアへのデータの書き込みは行いません。</string>
+	<string>ヘルスケアにデータを書き込むことはありません。</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>アプリがバックグラウンドでも位置情報を記録します。</string>
+	<string>記録中は、画面を消している間も位置情報を使って軌跡を記録します。</string>
 	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
 	<dict>
 		<key>PreciseLocation</key>
-		<string>アプリが移動の正確な位置を記録し、ルートを表示するために必要です。</string>
+		<string>歩いた道を正確に記録するために、正確な位置情報を使います。</string>
 	</dict>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>アプリがフォアグラウンドで位置情報を使用します。</string>
+	<string>歩いた道を軌跡として記録し、地図に現在地を表示するために使います。記録中は、画面を消している間も使います。</string>
 	<key>NSMotionUsageDescription</key>
-	<string>アプリがモーションデータを使用して歩行軌跡を記録します。</string>
+	<string>記録中の歩数を数えるために使います。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>ガイド画像として使用する写真を選択するために、写真ライブラリへのアクセスが必要です。</string>
+	<string>下絵に使う写真を選ぶために使います。下書きを保存すると、下絵の写真もアカウントに保存します。</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIBackgroundModes</key>
@@ -62,12 +64,5 @@
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>
 	<string>Main</string>
-	<key>UISupportedInterfaceOrientations~ipad</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationPortraitUpsideDown</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
-	</array>
 </dict>
 </plist>
