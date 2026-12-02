@@ -12,7 +12,7 @@ class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final GoogleSignIn _googleSignIn = GoogleSignIn(
     clientId: Platform.isIOS
-        ? '36151156004-tfmj1eecuptta3v0g2e3dln6jh6b4ima.apps.googleusercontent.com'
+        ? '36151156004-etv39ssbnr8hv9p09jpdmhn3dfl1gfjq.apps.googleusercontent.com'
         : null,
   );
   final FirebaseFirestore _db = FirebaseFirestore.instance;
