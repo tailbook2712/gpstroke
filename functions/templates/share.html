@@ -17,6 +17,10 @@
 <meta property="og:image" content="{{IMAGE_URL}}">
 <meta property="og:site_name" content="GPStroke">
 <meta name="twitter:card" content="summary">
+<!-- タブのアイコンとホーム画面に追加したときのアイコンはアプリアイコン（ファイルは hosting/public に置く） -->
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root {
     /* 色はデザイン定義書の「軌跡・作品の色」と同じ名前（小文字とハイフン）・同じ値にする
@@ -244,13 +248,19 @@
     .buttons .counter { min-width: 44px; }
     .buttons button.wide { padding: 0 10px; }
   }
+  /* 下に横組み G（アイコン＋ロゴ G）と一言。上の作品名が主役なので、名前を出すのはここだけ */
   footer {
     flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
     text-align: center;
     font-size: 11px;
     color: var(--on-slideshow-65);
     padding: 0 16px 10px;
   }
+  footer .lockup { display: block; height: 18px; width: auto; }
   footer a { color: inherit; }
   #status {
     position: fixed;
@@ -320,7 +330,10 @@
       </button>
     </div>
   </div>
-  <footer>GPStroke — 日常の歩行を集めて描く GPS アート</footer>
+  <footer>
+    <img class="lockup" src="/lockup-g-dark.svg" width="73" height="18" alt="GPStroke">
+    <div>日常の歩行を集めて描く GPS アート</div>
+  </footer>
 </div>
 <!-- 再生順・再生方法の設定シート（開いている間は再生を止め、閉じたときに反映する） -->
 <div id="settings-backdrop"></div>
