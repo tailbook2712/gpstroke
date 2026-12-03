@@ -1,0 +1,96 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "srgb:0.00000,0.11373,0.21176,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "srgb:0.06667,0.07451,0.09412,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "stroke3-and-location",
+      "layers": [
+        {
+          "image-name": "location-dot.svg",
+          "name": "location-dot",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "location-ring.svg",
+          "name": "location-ring",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.00000,0.00000,0.00000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "stroke-3.svg",
+          "name": "stroke-3",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "strokes-1-2",
+      "layers": [
+        {
+          "image-name": "strokes-1-2.svg",
+          "name": "strokes-1-2",
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.70196,0.70196,0.70196,1.00000"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "streets",
+      "specular": false,
+      "layers": [
+        {
+          "image-name": "streets-major.svg",
+          "name": "streets-major",
+          "opacity": 0.09,
+          "glass": false
+        },
+        {
+          "image-name": "streets-minor.svg",
+          "name": "streets-minor",
+          "opacity": 0.05,
+          "glass": false
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

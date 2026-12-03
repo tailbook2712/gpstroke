@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'theme/app_spacing.dart';
-import 'theme/app_theme.dart';
+import 'widgets/app_icon_image.dart';
 
 const _kOnboardingShownKey = 'onboarding_shown';
 
@@ -14,56 +14,6 @@ Future<bool> hasShownOnboarding() async {
 Future<void> markOnboardingShown() async {
   final prefs = await SharedPreferences.getInstance();
   await prefs.setBool(_kOnboardingShownKey, true);
-}
-
-class _TrajectoryIconPainter extends CustomPainter {
-  final Color color;
-  const _TrajectoryIconPainter({required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.5
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    final path = Path();
-    path.moveTo(size.width * 0.15, size.height * 0.85);
-    path.cubicTo(size.width * 0.1, size.height * 0.55, size.width * 0.4,
-        size.height * 0.65, size.width * 0.35, size.height * 0.35);
-    path.cubicTo(size.width * 0.3, size.height * 0.15, size.width * 0.55,
-        size.height * 0.1, size.width * 0.5, size.height * 0.3);
-    path.cubicTo(size.width * 0.45, size.height * 0.5, size.width * 0.7,
-        size.height * 0.55, size.width * 0.65, size.height * 0.25);
-    path.cubicTo(size.width * 0.6, size.height * 0.05, size.width * 0.85,
-        size.height * 0.15, size.width * 0.85, size.height * 0.4);
-    path.cubicTo(size.width * 0.85, size.height * 0.6, size.width * 0.75,
-        size.height * 0.75, size.width * 0.9, size.height * 0.85);
-    canvas.drawPath(path, paint);
-
-    final startPaint = Paint()
-      ..color = color.withValues(alpha: 0.9)
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(
-        Offset(size.width * 0.15, size.height * 0.85), 5, startPaint);
-
-    final endPaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(
-        Offset(size.width * 0.9, size.height * 0.85), 6, endPaint);
-    canvas.drawCircle(
-        Offset(size.width * 0.9, size.height * 0.85),
-        10,
-        Paint()
-          ..color = color.withValues(alpha: 0.3)
-          ..style = PaintingStyle.fill);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class _SlideData {
@@ -213,7 +163,7 @@ class _SlidePage extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           if (data.imagePath == null) ...[
-            _AppIconWidget(),
+            const AppIconImage(size: 140),
           ] else ...[
             Expanded(
               child: Padding(
@@ -243,36 +193,6 @@ class _SlidePage extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _AppIconWidget extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 140,
-      height: 140,
-      // アプリの顔にあたる見た目（ロゴとアプリアイコンが決まるまで）
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: AppTheme.brandGradientColors,
-        ),
-        // アプリアイコンの角の丸み（ロゴとアプリアイコンが決まるまでの仮）
-        borderRadius: BorderRadius.circular(32),
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.seed.withValues(alpha: 0.35),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: const CustomPaint(
-        painter: _TrajectoryIconPainter(color: AppTheme.onBrand),
       ),
     );
   }

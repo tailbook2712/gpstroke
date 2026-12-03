@@ -2,102 +2,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'auth_service.dart';
 import 'theme/app_spacing.dart';
-import 'theme/app_theme.dart';
 import 'utils/auth_messages.dart';
+import 'widgets/app_icon_image.dart';
 import 'widgets/google_sign_in_button.dart';
-
-/// 軌跡アイコンを描画するカスタムペインター
-class _TrajectoryIconPainter extends CustomPainter {
-  final Color color;
-  _TrajectoryIconPainter({required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.5
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    final path = Path();
-    // 軌跡を模した曲線パス
-    path.moveTo(size.width * 0.15, size.height * 0.85);
-    path.cubicTo(
-      size.width * 0.1,
-      size.height * 0.55,
-      size.width * 0.4,
-      size.height * 0.65,
-      size.width * 0.35,
-      size.height * 0.35,
-    );
-    path.cubicTo(
-      size.width * 0.3,
-      size.height * 0.15,
-      size.width * 0.55,
-      size.height * 0.1,
-      size.width * 0.5,
-      size.height * 0.3,
-    );
-    path.cubicTo(
-      size.width * 0.45,
-      size.height * 0.5,
-      size.width * 0.7,
-      size.height * 0.55,
-      size.width * 0.65,
-      size.height * 0.25,
-    );
-    path.cubicTo(
-      size.width * 0.6,
-      size.height * 0.05,
-      size.width * 0.85,
-      size.height * 0.15,
-      size.width * 0.85,
-      size.height * 0.4,
-    );
-    path.cubicTo(
-      size.width * 0.85,
-      size.height * 0.6,
-      size.width * 0.75,
-      size.height * 0.75,
-      size.width * 0.9,
-      size.height * 0.85,
-    );
-
-    canvas.drawPath(path, paint);
-
-    // 始点マーカー
-    final startPaint = Paint()
-      ..color = color.withValues(alpha: 0.9)
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(
-      Offset(size.width * 0.15, size.height * 0.85),
-      5,
-      startPaint,
-    );
-
-    // 終点マーカー（現在地風）
-    final endPaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(
-      Offset(size.width * 0.9, size.height * 0.85),
-      6,
-      endPaint,
-    );
-    final endRing = Paint()
-      ..color = color.withValues(alpha: 0.3)
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(
-      Offset(size.width * 0.9, size.height * 0.85),
-      10,
-      endRing,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
 
 /// ログイン画面（Google、またはメールアドレスとパスワードでログイン）
 ///
@@ -336,7 +243,7 @@ class _AuthScreenState extends State<_AuthScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Center(child: _AppIcon()),
+                    const Center(child: AppIconImage(size: 96)),
                     const SizedBox(height: AppSpacing.lg),
                     Text(
                       _title,
@@ -463,37 +370,6 @@ class _AuthScreenState extends State<_AuthScreen> {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// 上に出すアプリのアイコン
-///
-/// アプリの顔のグラデーションは、このアイコンだけに使う（背景に使うと入力欄が読みにくいため）。
-/// 形はオンボーディングのアイコンと同じ（ロゴとアプリアイコンが決まるまでの仮）
-class _AppIcon extends StatelessWidget {
-  const _AppIcon();
-
-  static const double _size = 96;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: _size,
-      height: _size,
-      padding: const EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: AppTheme.brandGradientColors,
-        ),
-        // 角の丸みは、オンボーディングのアイコン（140 で 32）と同じ割合
-        borderRadius: BorderRadius.circular(_size * 32 / 140),
-      ),
-      child: CustomPaint(
-        painter: _TrajectoryIconPainter(color: AppTheme.onBrand),
       ),
     );
   }
