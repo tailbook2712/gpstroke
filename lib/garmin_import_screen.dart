@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path/path.dart' as p;
+import 'package:tutorial_coach_mark/tutorial_coach_mark.dart';
 import 'activity_file_loader.dart';
 import 'tcx_parser.dart';
 import 'healthkit_service.dart';
@@ -16,7 +19,10 @@ import 'widgets/adaptive_dialog_action.dart';
 /// 軌跡のインポート：Apple Watch（ヘルスケア）のワークアウトや、
 /// ファイル（.tcx / .fit / .zip）のアクティビティを軌跡として保存する
 class GarminImportScreen extends StatefulWidget {
-  const GarminImportScreen({super.key});
+  const GarminImportScreen({super.key, this.healthKitService});
+
+  /// ヘルスケアとのやり取り（テストで差し替える。省略すると実際のヘルスケアを使う）
+  final HealthKitService? healthKitService;
 
   @override
   State<GarminImportScreen> createState() => _GarminImportScreenState();
@@ -24,7 +30,8 @@ class GarminImportScreen extends StatefulWidget {
 
 class _GarminImportScreenState extends State<GarminImportScreen>
     with SingleTickerProviderStateMixin {
-  final HealthKitService _healthKitService = HealthKitService();
+  late final HealthKitService _healthKitService =
+      widget.healthKitService ?? HealthKitService();
   final List<GarminActivityData> _importedActivities = []; // ファイルから読み込んだもの
   bool _isLoading = false;
   double _userHeightCm = defaultUserHeightCm;
@@ -41,6 +48,12 @@ class _GarminImportScreenState extends State<GarminImportScreen>
   List<SmartwatchWorkout> _syncedWorkouts = [];
   Set<String> _savedGroupIds = {};
   final Set<String> _selectedWorkoutGroupIds = {}; // 保存対象として選んだワークアウト
+
+  // コーチマークで照らすもの（#180）
+  static const String _coachMarkShownKey = 'coach_mark_import_shown';
+  final GlobalKey _tabBarKey = GlobalKey();
+  final GlobalKey _healthKitButtonKey = GlobalKey(); // 「ヘルスケアと接続」か「データを同期」
+  final GlobalKey _fileButtonKey = GlobalKey();
 
   /// 幅いっぱいのボタン（高さは記録の画面・制作のホームと同じ 48）
   static final ButtonStyle _wideButtonStyle =
@@ -85,6 +98,10 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       _isHealthKitConnected = connected;
     });
 
+    // 初めてなら、画面の説明を先に見せてから、接続するかを尋ねる
+    await _showCoachMarkIfNeeded();
+    if (!mounted) return;
+
     if (available &&
         !connected &&
         !await _healthKitService.hasShownConnectPrompt()) {
@@ -92,6 +109,90 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       if (!mounted) return;
       _showConnectPromptDialog();
     }
+  }
+
+  // 初めて開いたときに、インポートの方法をコーチマークで案内する（1 回だけ。#180）
+  //
+  // ヘルスケアが使えるかを確かめてから出す（タブを出すかがそこで決まるため）。
+  // ヘルスケアが使える端末は、上のタブと「ヘルスケアと接続」（接続済みなら「データを同期」）、
+  // 使えない端末（Android など）は「ファイルを選択」を照らす。
+  // 閉じるまで待つので、そのあとに出す「ヘルスケアと接続しますか？」とは重ならない。
+  // 見た目は記録の画面・作品の制作・作品詳細と同じ
+  Future<void> _showCoachMarkIfNeeded() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(_coachMarkShownKey) ?? false) return;
+    // タブとボタンが描かれるのを待つ
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    final keys = _isHealthKitAvailable
+        ? [_tabBarKey, _healthKitButtonKey]
+        : [_fileButtonKey];
+    // 案内するものがまだ描かれていないときは出さない（次に開いたときに出す）
+    if (keys.any((key) => key.currentContext == null)) return;
+
+    // コーチマークは画面を覆い、その上に文字を出す（テーマの inverse の色の組）
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    Widget coachMarkText(String title, String body) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(title,
+                style: textTheme.titleLarge
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+            const SizedBox(height: AppSpacing.sm),
+            Text(body,
+                style: textTheme.bodyMedium
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+          ],
+        );
+    TargetFocus target(String id, GlobalKey key, String title, String body) =>
+        TargetFocus(
+          identify: id,
+          keyTarget: key,
+          shape: ShapeLightFocus.RRect,
+          radius: 12,
+          paddingFocus: 8,
+          enableOverlayTab: true,
+          contents: [
+            TargetContent(
+              align: ContentAlign.bottom,
+              child: coachMarkText(title, body),
+            ),
+          ],
+        );
+
+    final targets = _isHealthKitAvailable
+        ? [
+            target('import_tabs', _tabBarKey, 'インポートの方法',
+                'Apple Watch で記録したワークアウトは左のタブ、Garmin などのファイルは右のタブから、軌跡として保存できます'),
+            target('healthkit_button', _healthKitButtonKey, 'ヘルスケアと同期',
+                '直近 30 日のルート付きのワークアウトから、保存するものを選べます'),
+          ]
+        : [
+            target('file_button', _fileButtonKey, 'ファイルから軌跡を作る',
+                'Garmin Connect などから書き出した .tcx / .fit / .zip を選ぶと、軌跡として保存できます'),
+          ];
+
+    final closed = Completer<void>();
+    void markShown() {
+      prefs.setBool(_coachMarkShownKey, true);
+      if (!closed.isCompleted) closed.complete();
+    }
+
+    TutorialCoachMark(
+      targets: targets,
+      colorShadow: colorScheme.inverseSurface,
+      textSkip: 'スキップ',
+      paddingFocus: 10,
+      opacityShadow: 0.8,
+      onFinish: markShown,
+      onSkip: () {
+        markShown();
+        return true;
+      },
+    ).show(context: context);
+    return closed.future;
   }
 
   /// 初めて開いたときに、ヘルスケアと接続するかを尋ねる
@@ -565,6 +666,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
           const SizedBox(height: AppSpacing.md),
           if (!_isHealthKitConnected)
             FilledButton.icon(
+              key: _healthKitButtonKey,
               onPressed: _connectHealthKit,
               icon: const Icon(Icons.link_rounded),
               label: const Text('ヘルスケアと接続'),
@@ -572,6 +674,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
             )
           else
             FilledButton.tonalIcon(
+              key: _healthKitButtonKey,
               onPressed: _isSyncing || _isLoading ? null : _syncWorkouts,
               icon: _isSyncing
                   ? const SizedBox(
@@ -663,6 +766,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
           ),
           const SizedBox(height: AppSpacing.sm),
           FilledButton.tonalIcon(
+            key: _fileButtonKey,
             onPressed: _isLoading ? null : _pickAndImportFile,
             icon: const Icon(Icons.folder_open_rounded),
             label: const Text('ファイルを選択'),
@@ -731,6 +835,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
         // インポート方法の切り替え（見出しの下に付けたタブ。左右のスワイプでも切り替わる）
         bottom: _isHealthKitAvailable
             ? TabBar(
+                key: _tabBarKey,
                 controller: _tabController,
                 tabs: const [
                   Tab(text: 'Apple Watch と同期'),
