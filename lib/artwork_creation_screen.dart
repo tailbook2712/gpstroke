@@ -27,10 +27,12 @@ import 'trajectory.dart';
 import 'trajectory_store.dart';
 
 import 'utils/canvas_scale.dart';
+import 'utils/trajectory_sort.dart';
 import 'utils/trajectory_usage.dart';
 import 'utils/display_format.dart';
 import 'utils/utils.dart';
 import 'widgets/adaptive_dialog_action.dart';
+import 'widgets/trajectory_sort_chip.dart';
 
 class ArtworkCreationScreen extends StatefulWidget {
   /// 外部で確定済みのキャンバススケール（スケールバーの距離、メートル）
@@ -118,6 +120,15 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   Set<String> _draftUsedGroupIds = {};
   bool _isTrajectoryListLoading = true;
 
+  // 軌跡リストの並び順（#64）。制作のタブは残るので、アプリを開いている間は残る
+  TrajectorySortOrder _sortOrder = TrajectorySortOrder.newest;
+  // 近い順の基準にする現在地（近い順を選んだときにだけ取る）
+  Position? _sortOrigin;
+  // 現在地から軌跡までの距離（m）。軌跡の ID → 距離。現在地を取り直したら消す
+  final Map<String, double> _distanceFromSortOriginCache = {};
+  bool _isLocatingForSort = false; // 近い順のための現在地を取得中
+  final ScrollController _trajectoryListScrollController = ScrollController();
+
   @override
   void initState() {
     super.initState();
@@ -131,6 +142,12 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     }
     // 下書きに使われている軌跡を軌跡リストから外すため、スケールが固定の場合も読み込む
     _reloadDrafts();
+  }
+
+  @override
+  void dispose() {
+    _trajectoryListScrollController.dispose();
+    super.dispose();
   }
 
   /// 制作ホームに並べる下書きを読み込む
@@ -2309,23 +2326,100 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     );
   }
 
-  /// まだ作品に使っていない手持ちの軌跡（アプリで記録したもの + 取り込んだもの）を新しい順に返す
+  /// まだ作品に使っていない手持ちの軌跡（アプリで記録したもの + 取り込んだもの）を、
+  /// 選んでいる並び順（_sortOrder）で返す
   ///
   /// 完成作品・下書き（いま開いているものを除く）に使われている軌跡と、
-  /// キャンバスに配置中の軌跡は除く
+  /// キャンバスに配置中の軌跡は除く。
+  /// label はタイルに出す文字で、距離で並べているときは距離、それ以外は記録した日付
+  /// （今年なら月日だけ、去年以前なら年も付ける）
   List<Map<String, dynamic>> _availableTrajectories() {
+    final origin = _sortOrigin;
+    final sorted = sortTrajectories(
+      _trajectories.where((trajectory) =>
+          !_artworkUsedGroupIds.contains(trajectory.id) &&
+          !_draftUsedGroupIds.contains(trajectory.id) &&
+          !temporarilyUsedGroupIds.contains(trajectory.id)),
+      _sortOrder,
+      distanceFromHere: origin == null
+          ? null
+          : (trajectory) =>
+              _distanceFromSortOriginCache[trajectory.id] ??=
+                  distanceToTrajectoryMeters(trajectory.points,
+                      origin.latitude, origin.longitude),
+    );
     return [
-      for (final trajectory in _trajectories)
-        if (!_artworkUsedGroupIds.contains(trajectory.id) &&
-            !_draftUsedGroupIds.contains(trajectory.id) &&
-            !temporarilyUsedGroupIds.contains(trajectory.id))
-          {
-            'positions': trajectory.points,
-            'date': DateFormat('yyyy/MM/dd')
-                .format(trajectory.startedAt.toLocal()),
-            'groupId': trajectory.id,
-          },
+      for (final trajectory in sorted)
+        {
+          'positions': trajectory.points,
+          'date': DateFormat('yyyy/MM/dd')
+              .format(trajectory.startedAt.toLocal()),
+          'label': _sortOrder.isByDistance
+              ? formatDistanceKm(trajectory.distanceKm)
+              : formatListDate(trajectory.startedAt),
+          'groupId': trajectory.id,
+        },
     ];
+  }
+
+  /// 軌跡リストの並び順を変える
+  ///
+  /// 近い順は、選ぶたびに現在地を取り直す。取れなかったときは、前の並び順のままにする
+  Future<void> _changeSortOrder(TrajectorySortOrder order) async {
+    if (order == TrajectorySortOrder.nearest) {
+      setState(() => _isLocatingForSort = true);
+      final position = await _currentPositionForSort();
+      if (!mounted) return;
+      setState(() => _isLocatingForSort = false);
+      if (position == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('現在地を取得できませんでした。位置情報の設定を確かめて、もう一度お試しください。')),
+        );
+        return;
+      }
+      _sortOrigin = position;
+      _distanceFromSortOriginCache.clear();
+    }
+    setState(() => _sortOrder = order);
+    // 並べ替えた一覧は、先頭から見せる
+    if (_trajectoryListScrollController.hasClients) {
+      _trajectoryListScrollController.jumpTo(0);
+    }
+  }
+
+  /// 近い順に並べるための現在地。取れなければ null
+  ///
+  /// 記録していない間は位置を取らない（#127）ため、近い順を選んだときにだけ 1 回取る。
+  /// 並べるには数百 m の精度で足りるので、精度は中くらいにして早く取る。
+  /// 端末が 5 分以内に取った位置を持っていれば、それを使う
+  Future<Position?> _currentPositionForSort() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return null;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission != LocationPermission.whileInUse &&
+          permission != LocationPermission.always) {
+        return null;
+      }
+      final last = await Geolocator.getLastKnownPosition();
+      if (last != null &&
+          DateTime.now().difference(last.timestamp) <
+              const Duration(minutes: 5)) {
+        return last;
+      }
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.medium,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+    } catch (e) {
+      debugPrint('近い順のための現在地を取得できませんでした: $e');
+      return null;
+    }
   }
 
   /// 制作ホーム（キャンバスに入る前に表示）
@@ -2381,23 +2475,14 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       return const Center(child: Text('利用可能な軌跡がありません'));
     }
 
-    // 現在のスケールで素材として使えるかを軌跡ごとに判定する
-    final canvasShortSide = _canvasShortSide;
+    // ドラッグ中のプレビューを、キャンバスに置かれる実寸で出すための大きさ。
+    // 今のスケールで大きすぎる・小さすぎる軌跡も、ドラッグすると大きさが分かるため、
+    // 一覧では印を付けない
     for (final trajectory in allTrajectories) {
-      final extent = _extentMetersOf(
+      trajectory['boxSide'] = _canvasBoxSide(_extentMetersOf(
           trajectory['positions'] as List<Position>,
-          trajectory['groupId'] as String?);
-      trajectory['fit'] = CanvasScale.classify(
-          extent, _scaleBarDistanceMeters, canvasShortSide);
-      // ドラッグ中のプレビューを、キャンバスに置かれる実寸で出すための大きさ
-      trajectory['boxSide'] = _canvasBoxSide(extent);
+          trajectory['groupId'] as String?));
     }
-    final tooLargeCount = allTrajectories
-        .where((t) => t['fit'] == TrajectoryFit.tooLarge)
-        .length;
-    final tooSmallCount = allTrajectories
-        .where((t) => t['fit'] == TrajectoryFit.tooSmall)
-        .length;
 
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
@@ -2405,34 +2490,38 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // 見出しの行：左に操作の説明、右に並び順のチップ。
+        // 高さはチップの高さ（32）で、下の軌跡のタイル（85）と合わせてパネルに収まる。
+        // チップは背景が無いので、右の余白はチップの中の余白と合わせて左の余白（md）と揃える
         Padding(
-          padding: const EdgeInsets.fromLTRB(
-              AppSpacing.md, AppSpacing.sm, AppSpacing.md, AppSpacing.xs),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '軌跡をドラッグしてキャンバスに配置',
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelMedium
-                      ?.copyWith(color: colorScheme.onSurfaceVariant),
+          padding: const EdgeInsets.only(
+              left: AppSpacing.md, right: AppSpacing.xs),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+                minHeight: TrajectorySortChip.height),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '軌跡をドラッグしてキャンバスに配置',
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelMedium
+                        ?.copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
                 ),
-              ),
-              // 現在のスケールでは使いにくい軌跡の本数（タイルのバッジと対応）
-              if (tooLargeCount > 0 || tooSmallCount > 0)
-                Text(
-                  [
-                    if (tooLargeCount > 0) '大きすぎ $tooLargeCount 本',
-                    if (tooSmallCount > 0) '小さすぎ $tooSmallCount 本',
-                  ].join('・'),
-                  style:
-                      textTheme.labelSmall?.copyWith(color: appColors.warning),
+                const SizedBox(width: AppSpacing.sm),
+                TrajectorySortChip(
+                  order: _sortOrder,
+                  isLocating: _isLocatingForSort,
+                  onSelected: _changeSortOrder,
                 ),
-            ],
+              ],
+            ),
           ),
         ),
         Expanded(
           child: ListView.builder(
+            controller: _trajectoryListScrollController,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
             itemCount: allTrajectories.length,
@@ -2440,12 +2529,11 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
               final trajectory = allTrajectories[index];
               final List<Position> positions = trajectory['positions'];
               final String date = trajectory['date'];
+              final String label = trajectory['label'];
               final String? groupId = trajectory['groupId'];
-              final TrajectoryFit fit = trajectory['fit'];
               final double boxSide = trajectory['boxSide'];
               // タイルは形が分かるよう、軌跡をタイルいっぱいに描く（縮尺は揃えない）
-              final Widget tile =
-                  _buildTrajectoryTile(positions, date, fit: fit);
+              final Widget tile = _buildTrajectoryTile(positions, label);
 
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
@@ -2493,79 +2581,52 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
   /// 軌跡タイルを構築
   ///
-  /// [fit]: 現在のスケールで素材として使えるか。
-  /// 大きすぎる・小さすぎる軌跡も配置はできるが、使える軌跡と見分けられるよう
-  /// 薄く表示してバッジを付ける
-  Widget _buildTrajectoryTile(List<Position> positions, String date,
-      {TrajectoryFit fit = TrajectoryFit.usable}) {
+  /// [label]: 形の下に出す文字（記録した日付か距離。並び順に合わせる）
+  Widget _buildTrajectoryTile(List<Position> positions, String label) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final appColors = context.appColors;
-    final bool unusable = fit != TrajectoryFit.usable;
     return Container(
       width: 70,
       height: 85,
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(AppRadius.small),
-        border: Border.all(
-            color: unusable ? appColors.warning : colorScheme.outlineVariant),
+        border: Border.all(color: colorScheme.outlineVariant),
       ),
-      child: Stack(
+      child: Column(
         children: [
-          Column(
-            children: [
-              Expanded(
-                child: Opacity(
-                  opacity: unusable ? 0.35 : 1.0,
-                  child: CustomPaint(
-                    size: const Size(60, 55),
-                    painter: PolylinePainter(
-                      positions: positions,
-                      minLat: positions
-                          .map((p) => p.latitude)
-                          .reduce((a, b) => a < b ? a : b),
-                      maxLat: positions
-                          .map((p) => p.latitude)
-                          .reduce((a, b) => a > b ? a : b),
-                      minLon: positions
-                          .map((p) => p.longitude)
-                          .reduce((a, b) => a < b ? a : b),
-                      maxLon: positions
-                          .map((p) => p.longitude)
-                          .reduce((a, b) => a > b ? a : b),
-                      color: appColors.strokeNormal,
-                    ),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-                child: Text(
-                  date.substring(5), // MM/dd のみ表示
-                  style: textTheme.labelSmall
-                      ?.copyWith(color: colorScheme.onSurfaceVariant),
-                ),
-              ),
-            ],
-          ),
-          if (unusable)
-            Positioned(
-              top: AppSpacing.xs,
-              right: AppSpacing.xs,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-                decoration: BoxDecoration(
-                  color: appColors.warningContainer,
-                  borderRadius: BorderRadius.circular(AppRadius.small),
-                ),
-                child: Text(
-                  fit == TrajectoryFit.tooLarge ? '大きすぎ' : '小さすぎ',
-                  style: textTheme.labelSmall
-                      ?.copyWith(color: appColors.onWarningContainer),
-                ),
+          Expanded(
+            child: CustomPaint(
+              size: const Size(60, 55),
+              painter: PolylinePainter(
+                positions: positions,
+                minLat: positions
+                    .map((p) => p.latitude)
+                    .reduce((a, b) => a < b ? a : b),
+                maxLat: positions
+                    .map((p) => p.latitude)
+                    .reduce((a, b) => a > b ? a : b),
+                minLon: positions
+                    .map((p) => p.longitude)
+                    .reduce((a, b) => a < b ? a : b),
+                maxLon: positions
+                    .map((p) => p.longitude)
+                    .reduce((a, b) => a > b ? a : b),
+                color: appColors.strokeNormal,
               ),
             ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.labelSmall
+                  ?.copyWith(color: colorScheme.onSurfaceVariant),
+            ),
+          ),
         ],
       ),
     );
