@@ -22,4 +22,13 @@ void main() {
         '2:03:04');
     expect(formatElapsed(const Duration(seconds: -5)), '0:00:00');
   });
+
+  test('一覧の日付は、今年なら月日だけ、去年以前なら年も付ける', () {
+    final now = DateTime(2026, 12, 9, 10);
+    expect(formatListDate(DateTime(2026, 12, 9, 8), now: now), '12/09');
+    expect(formatListDate(DateTime(2026, 1, 2), now: now), '01/02');
+    expect(formatListDate(DateTime(2025, 12, 31, 23, 59), now: now),
+        '2025/12/31');
+    expect(formatListDate(DateTime(2019, 3, 4), now: now), '2019/03/04');
+  });
 }
