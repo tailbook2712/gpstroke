@@ -33,6 +33,7 @@ import 'utils/display_format.dart';
 import 'utils/utils.dart';
 import 'widgets/adaptive_dialog_action.dart';
 import 'widgets/trajectory_sort_chip.dart';
+import 'widgets/upward_draggable.dart';
 
 class ArtworkCreationScreen extends StatefulWidget {
   /// 外部で確定済みのキャンバススケール（スケールバーの距離、メートル）
@@ -307,7 +308,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         contents: [
           TargetContent(
             align: ContentAlign.top,
-            child: coachMarkText('軌跡リスト', '軌跡をドラッグしてキャンバスに配置しよう'),
+            child: coachMarkText(
+                '軌跡リスト',
+                '上へドラッグしてキャンバスに置こう。タップで記録した場所を確認できます\n'
+                    '1 つの軌跡は 1 つの作品にだけ使えます'),
           ),
         ],
       ),
@@ -2503,7 +2507,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
               children: [
                 Expanded(
                   child: Text(
-                    '軌跡をドラッグしてキャンバスに配置',
+                    '軌跡を上へドラッグして配置',
                     overflow: TextOverflow.ellipsis,
                     style: textTheme.labelMedium
                         ?.copyWith(color: colorScheme.onSurfaceVariant),
@@ -2537,7 +2541,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-                child: LongPressDraggable<Map<String, dynamic>>(
+                // 上へ引くとすぐ動く（横に引けば一覧が流れる。#124）
+                child: UpwardDraggable<Map<String, dynamic>>(
                   data: {
                     'positions': positions,
                     'groupId': groupId,
@@ -2562,14 +2567,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                     ),
                   ),
                   childWhenDragging: Opacity(opacity: 0.5, child: tile),
-                  child: GestureDetector(
-                    onTap: () {
-                      // タップで地図情報を表示
-                      _showTrajectoryMapDialog(
-                          context, positions, date, groupId);
-                    },
-                    child: tile,
-                  ),
+                  // タップで、どこで記録した軌跡かを地図で見せる
+                  onTap: () => _showTrajectoryMapDialog(
+                      context, positions, date, groupId),
+                  child: tile,
                 ),
               );
             },
