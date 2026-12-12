@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path/path.dart' as p;
 import 'package:tutorial_coach_mark/tutorial_coach_mark.dart';
 import 'activity_file_loader.dart';
+import 'garmin_personal_service.dart';
 import 'tcx_parser.dart';
 import 'healthkit_service.dart';
 import 'theme/app_colors.dart';
@@ -17,12 +18,18 @@ import 'utils/step_estimation.dart';
 import 'widgets/adaptive_dialog_action.dart';
 
 /// 軌跡のインポート：Apple Watch（ヘルスケア）のワークアウトや、
-/// ファイル（.tcx / .fit / .zip）のアクティビティを軌跡として保存する
+/// ファイル（.tcx / .fit / .zip）のアクティビティを軌跡として保存する。
+/// Garmin のキーを渡してビルドしたときだけ、Garmin から同期するタブも出す（開発者の端末用。#184）
 class GarminImportScreen extends StatefulWidget {
-  const GarminImportScreen({super.key, this.healthKitService});
+  const GarminImportScreen(
+      {super.key, this.healthKitService, this.garminPersonalService});
 
   /// ヘルスケアとのやり取り（テストで差し替える。省略すると実際のヘルスケアを使う）
   final HealthKitService? healthKitService;
+
+  /// Garmin の Personal API とのやり取り（テストで差し替える。
+  /// 省略すると、キーを渡してビルドしたときだけ実際の API を使う）
+  final GarminPersonalService? garminPersonalService;
 
   @override
   State<GarminImportScreen> createState() => _GarminImportScreenState();
@@ -36,8 +43,22 @@ class _GarminImportScreenState extends State<GarminImportScreen>
   bool _isLoading = false;
   double _userHeightCm = defaultUserHeightCm;
 
-  /// 「Apple Watch と同期」と「ファイルをインポート」のタブ（ヘルスケアが使える端末だけ）
-  late final TabController _tabController;
+  /// インポートの方法のタブ（2 つ以上あるときだけ。ヘルスケアが使えるかを確かめてから作る）
+  TabController? _tabController;
+
+  // Garmin の Personal API（キーを渡してビルドしたときだけ。#184）
+  late final GarminPersonalService? _garminService =
+      widget.garminPersonalService ??
+          (GarminPersonalService.isEnabled ? GarminPersonalService() : null);
+  bool _isGarminSyncing = false; // 同期か「さらに前」を読み込んでいる間
+  bool _isGarminAppending = false; // 読み込んでいるのが「さらに前」か
+  bool _hasGarminSynced = false;
+  List<GarminActivityData> _garminActivities = [];
+  final Set<String> _selectedGarminGroupIds = {}; // 保存対象として選んだもの
+  DateTime? _garminLoadedFrom; // 読み込んだ期間の始まりの日付（ここより前は「さらに前」で足す）
+
+  /// Garmin の一覧を 1 回に読む日数（同期と「さらに前」のどちらも）
+  static const int _garminWindowDays = 30;
 
   // スマートウォッチ（HealthKit）連携
   bool _isHealthKitChecked = false; // ヘルスケアが使えるかを確かめ終えたか
@@ -59,24 +80,40 @@ class _GarminImportScreenState extends State<GarminImportScreen>
   static final ButtonStyle _wideButtonStyle =
       FilledButton.styleFrom(minimumSize: const Size.fromHeight(48));
 
-  /// 保存対象（選択した Apple Watch のワークアウト + 読み込んだファイル）
+  /// 保存対象（選択した Apple Watch のワークアウト + 選択した Garmin のアクティビティ + 読み込んだファイル）
   List<GarminActivityData> get _activitiesToSave => [
         ..._syncedWorkouts.map((w) => w.activity).where(
             (a) => _selectedWorkoutGroupIds.contains(a.generateGroupId())),
+        ..._garminActivities.where(
+            (a) => _selectedGarminGroupIds.contains(a.generateGroupId())),
         ..._importedActivities,
       ];
+
+  /// 出すタブ。ヘルスケアが使える端末は Apple Watch、キーを渡したビルドは Garmin を足す。
+  /// 3 つ並ぶと長い名前は入らないため、Garmin があるときは短い名前にする
+  List<({String label, List<Widget> Function() build})> get _tabs {
+    final short = _garminService != null;
+    return [
+      if (_isHealthKitAvailable)
+        (
+          label: short ? 'Apple Watch' : 'Apple Watch と同期',
+          build: _buildAppleWatchTab
+        ),
+      (label: short ? 'ファイル' : 'ファイルをインポート', build: _buildFileTab),
+      if (_garminService != null) (label: 'Garmin', build: _buildGarminTab),
+    ];
+  }
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
     _loadUserHeight();
     _initHealthKit();
   }
 
   @override
   void dispose() {
-    _tabController.dispose();
+    _tabController?.dispose();
     super.dispose();
   }
 
@@ -96,6 +133,10 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       _isHealthKitChecked = true;
       _isHealthKitAvailable = available;
       _isHealthKitConnected = connected;
+      final tabCount = _tabs.length;
+      if (tabCount > 1) {
+        _tabController = TabController(length: tabCount, vsync: this);
+      }
     });
 
     // 初めてなら、画面の説明を先に見せてから、接続するかを尋ねる
@@ -266,7 +307,8 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       if (!mounted) return;
       setState(() {
         _syncedWorkouts = workouts;
-        _savedGroupIds = savedGroupIds;
+        // Garmin のタブで分かったインポート済みも残す
+        _savedGroupIds = {..._savedGroupIds, ...savedGroupIds};
         _hasSynced = true;
         _isSyncing = false;
       });
@@ -280,6 +322,91 @@ class _GarminImportScreenState extends State<GarminImportScreen>
         const SnackBar(content: Text('ワークアウトを読み込めませんでした。もう一度お試しください。')),
       );
     }
+  }
+
+  /// Garmin Connect に同期された、直近 30 日のルートのあるアクティビティを取る（#184）。
+  /// 一覧は読み直し、さかのぼった分は捨てる
+  Future<void> _syncGarmin() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    await _loadGarmin(
+      from: today.subtract(const Duration(days: _garminWindowDays)),
+      to: today,
+      append: false,
+    );
+  }
+
+  /// 読み込んだ期間の、さらに前の 30 日を足す
+  Future<void> _loadEarlierGarmin() async {
+    final loadedFrom = _garminLoadedFrom;
+    if (loadedFrom == null) return;
+    final to = loadedFrom.subtract(const Duration(days: 1));
+    await _loadGarmin(
+      from: to.subtract(const Duration(days: _garminWindowDays)),
+      to: to,
+      append: true,
+    );
+  }
+
+  /// [from]〜[to]（日付。両端を含む）のアクティビティを取り、一覧を入れ替えるか（[append] が false）、
+  /// 後ろに足す（true）
+  Future<void> _loadGarmin({
+    required DateTime from,
+    required DateTime to,
+    required bool append,
+  }) async {
+    final service = _garminService;
+    if (service == null) return;
+    setState(() {
+      _isGarminSyncing = true;
+      _isGarminAppending = append;
+    });
+    try {
+      final activities = await service.fetchActivities(
+          userHeightCm: _userHeightCm, from: from, to: to);
+      final savedGroupIds = <String>{};
+      for (final activity in activities) {
+        final groupId = activity.generateGroupId();
+        if (await TrajectoryStore.contains(groupId)) {
+          savedGroupIds.add(groupId);
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        // 期間の境目で重なったものは 1 つにまとめ、新しい順に並べる
+        final byId = {
+          if (append)
+            for (final a in _garminActivities) a.generateGroupId(): a,
+          for (final a in activities) a.generateGroupId(): a,
+        };
+        _garminActivities = byId.values.toList()
+          ..sort((a, b) => b.recordDate.compareTo(a.recordDate));
+        _garminLoadedFrom = from;
+        _savedGroupIds = {..._savedGroupIds, ...savedGroupIds};
+        _hasGarminSynced = true;
+        _isGarminSyncing = false;
+      });
+    } catch (e) {
+      debugPrint('❌ Garmin の同期エラー: $e');
+      if (!mounted) return;
+      setState(() {
+        _isGarminSyncing = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Garmin のアクティビティを読み込めませんでした。もう一度お試しください。')),
+      );
+    }
+  }
+
+  /// Garmin のアクティビティの保存対象の選択を切り替え
+  void _toggleGarminActivity(GarminActivityData activity) {
+    final groupId = activity.generateGroupId();
+    setState(() {
+      if (!_selectedGarminGroupIds.remove(groupId)) {
+        _selectedGarminGroupIds.add(groupId);
+      }
+    });
   }
 
   /// 同期したワークアウトの保存対象の選択を切り替え
@@ -498,6 +625,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
     setState(() {
       _importedActivities.clear();
       _selectedWorkoutGroupIds.clear();
+      _selectedGarminGroupIds.clear();
     });
   }
 
@@ -550,6 +678,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
         _isLoading = false;
         _importedActivities.clear();
         _selectedWorkoutGroupIds.clear();
+        _selectedGarminGroupIds.clear();
       });
 
       // 下のナビゲーションバーのタブなので、保存した後もこの画面に残る
@@ -731,6 +860,122 @@ class _GarminImportScreenState extends State<GarminImportScreen>
     );
   }
 
+  /// 「Garmin」タブ（キーを渡してビルドしたときだけ。#184）
+  List<Widget> _buildGarminTab() {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final textTheme = theme.textTheme;
+    return [
+      _buildIntroCard(
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.watch_rounded, size: 20),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text('Garmin と同期', style: textTheme.titleMedium),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            'Garmin Connect に同期された直近 30 日のアクティビティのうち、'
+            'ルートのあるものを表示します。保存するものを選んでください',
+            style: textTheme.bodyMedium
+                ?.copyWith(color: colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          FilledButton.tonalIcon(
+            onPressed: _isGarminSyncing || _isLoading ? null : _syncGarmin,
+            icon: _isGarminSyncing && !_isGarminAppending
+                ? const SizedBox(
+                    height: 20,
+                    width: 20,
+                    child: CircularProgressIndicator.adaptive(strokeWidth: 2),
+                  )
+                : const Icon(Icons.sync_rounded),
+            label: Text(_isGarminSyncing && !_isGarminAppending
+                ? '同期しています…'
+                : 'データを同期'),
+            style: _wideButtonStyle,
+          ),
+        ],
+      ),
+      if (_hasGarminSynced && _garminActivities.isEmpty)
+        _buildListMessage('ルートのあるアクティビティが見つかりませんでした')
+      else if (!_hasGarminSynced)
+        _buildListMessage('「データを同期」を押してください'),
+      for (final activity in _garminActivities)
+        _buildGarminActivityTile(activity),
+      if (_hasGarminSynced) _buildLoadEarlierGarmin(),
+      const SizedBox(height: AppSpacing.lg),
+    ];
+  }
+
+  /// 一覧の下：読み込んだ期間と、さらに前の 30 日を足すボタン
+  Widget _buildLoadEarlierGarmin() {
+    final theme = Theme.of(context);
+    final loadedFrom = _garminLoadedFrom;
+    final isAppending = _isGarminSyncing && _isGarminAppending;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 0),
+      child: Column(
+        children: [
+          if (loadedFrom != null)
+            Text(
+              '${formatListDate(loadedFrom)} 以降を表示しています',
+              style: theme.textTheme.labelMedium
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+          const SizedBox(height: AppSpacing.xs),
+          TextButton.icon(
+            onPressed:
+                _isGarminSyncing || _isLoading ? null : _loadEarlierGarmin,
+            icon: isAppending
+                ? const SizedBox(
+                    height: 20,
+                    width: 20,
+                    child: CircularProgressIndicator.adaptive(strokeWidth: 2),
+                  )
+                : const Icon(Icons.history_rounded),
+            label: Text(isAppending ? '読み込んでいます…' : 'さらに前の 30 日を読み込む'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGarminActivityTile(GarminActivityData activity) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final groupId = activity.generateGroupId();
+    final isSaved = _savedGroupIds.contains(groupId);
+    final isSelected = _selectedGarminGroupIds.contains(groupId);
+
+    return _buildActivityCard(
+      activity: activity,
+      title: '${activity.activityName}（Garmin）',
+      enabled: !isSaved,
+      checked: isSaved ? null : isSelected,
+      onTap: isSaved || _isLoading ? null : () => _toggleGarminActivity(activity),
+      trailing: isSaved
+          ? Text(
+              'インポート済み',
+              style: theme.textTheme.labelMedium
+                  ?.copyWith(color: colorScheme.onSurfaceVariant),
+            )
+          : Icon(
+              isSelected
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              color: isSelected
+                  ? colorScheme.primary
+                  : colorScheme.onSurfaceVariant,
+            ),
+    );
+  }
+
   /// 「ファイルをインポート」タブ
   List<Widget> _buildFileTab() {
     final theme = Theme.of(context);
@@ -808,16 +1053,17 @@ class _GarminImportScreenState extends State<GarminImportScreen>
   Widget build(BuildContext context) {
     final saveCount = _activitiesToSave.length;
 
+    final tabs = _tabs;
+    final tabController = _tabController;
     final Widget content;
     if (!_isHealthKitChecked) {
       // ヘルスケアが使えるかを確かめている間（すぐ終わる）は何も出さない
       content = const SizedBox.shrink();
-    } else if (_isHealthKitAvailable) {
+    } else if (tabController != null) {
       content = TabBarView(
-        controller: _tabController,
+        controller: tabController,
         children: [
-          ListView(children: _buildAppleWatchTab()),
-          ListView(children: _buildFileTab()),
+          for (final tab in tabs) ListView(children: tab.build()),
         ],
       );
     } else {
@@ -831,16 +1077,13 @@ class _GarminImportScreenState extends State<GarminImportScreen>
         // タブの中の一覧をスクロールしたときも、見出しの色を変える
         // （一覧はタブの中にあり、スクロールの知らせが 1 段深いため）
         notificationPredicate: (notification) =>
-            notification.depth == (_isHealthKitAvailable ? 1 : 0),
+            notification.depth == (tabController != null ? 1 : 0),
         // インポート方法の切り替え（見出しの下に付けたタブ。左右のスワイプでも切り替わる）
-        bottom: _isHealthKitAvailable
+        bottom: tabController != null
             ? TabBar(
                 key: _tabBarKey,
-                controller: _tabController,
-                tabs: const [
-                  Tab(text: 'Apple Watch と同期'),
-                  Tab(text: 'ファイルをインポート'),
-                ],
+                controller: tabController,
+                tabs: [for (final tab in tabs) Tab(text: tab.label)],
               )
             : null,
       ),
