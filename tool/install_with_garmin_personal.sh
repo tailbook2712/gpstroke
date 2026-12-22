@@ -13,9 +13,10 @@
 # ファイルにもコマンドの履歴にも残さない。キーを入れ直すときは次を実行する：
 #   read -rs "k?キーを貼り付けて Enter: " && security add-generic-password -U -a "$USER" -s gpstroke-garmin-personal-api -w "$k"; unset k
 #
-# 注意：このビルドのあと、ios/Flutter/Generated.xcconfig（Git の対象外）にキーが残る。
-# 配るビルドは flutter build ipa で作ること（作り直されてキーは消える）。
-# Xcode から直接アーカイブすると、キーが入ったままになる
+# flutter build はキーを ios/Flutter/Generated.xcconfig（Git の対象外）に書き込み、
+# Xcode はこのファイルをそのまま使う。キーが残ったまま Xcode で Run やアーカイブをすると、
+# そのビルドにもキーが入る。そのため、終わったとき（途中で失敗したときも）に、
+# キーなしで設定を作り直してから終える。配るビルドは今までどおり flutter build ipa で作る
 set -e
 cd "$(dirname "$0")/.."
 
@@ -47,6 +48,9 @@ EOF
   )
 fi
 
+# ここから先は、終わるとき（失敗したときも）に、キーなしで Xcode の設定を作り直す
+trap 'rm -f "${LIST:-}"; flutter build ios --config-only --release >/dev/null || echo "Xcode の設定を作り直せませんでした。flutter build ios --config-only --release を実行してください" >&2' EXIT
+trap 'exit 130' INT TERM
 flutter build ios --release --dart-define=GARMIN_PERSONAL_API_KEY="$KEY"
 xcrun devicectl device install app --device "$DEVICE" build/ios/iphoneos/Runner.app
 echo "入れました。iPhone でアプリを開いてください"
