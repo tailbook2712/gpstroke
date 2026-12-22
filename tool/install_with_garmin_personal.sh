@@ -25,7 +25,9 @@ KEY=$(security find-generic-password -s gpstroke-garmin-personal-api -w 2>/dev/n
   exit 1
 }
 
-# 入れる iPhone：指定が無ければ、いまつながっている iPhone（1 台だけのとき）を選ぶ
+# 入れる iPhone：指定が無ければ、いまつながっている iPhone（1 台だけのとき）を選ぶ。
+# ケーブルでつないでいても、Xcode との通信を始めるまでは tunnelState が disconnected になる。
+# devicectl は入れるときに自分で通信を始めるため、つなぎ方（transportType）が分かるものも選ぶ
 DEVICE="$1"
 if [ -z "$DEVICE" ]; then
   LIST=$(mktemp)
@@ -34,9 +36,12 @@ if [ -z "$DEVICE" ]; then
   DEVICE=$(/usr/bin/python3 - "$LIST" <<'EOF'
 import json, sys
 devices = json.load(open(sys.argv[1])).get('result', {}).get('devices', [])
+def reachable(connection):
+    return (connection.get('tunnelState') == 'connected'
+            or connection.get('transportType') in ('wired', 'localNetwork'))
 connected = [d for d in devices
              if d.get('hardwareProperties', {}).get('platform') == 'iOS'
-             and d.get('connectionProperties', {}).get('tunnelState') == 'connected']
+             and reachable(d.get('connectionProperties', {}))]
 if len(connected) == 1:
     print(connected[0]['identifier'])
 elif not connected:
