@@ -22,7 +22,10 @@ import 'widgets/adaptive_dialog_action.dart';
 /// Garmin のキーを渡してビルドしたときだけ、Garmin から同期するタブも出す（開発者の端末用。#184）
 class GarminImportScreen extends StatefulWidget {
   const GarminImportScreen(
-      {super.key, this.healthKitService, this.garminPersonalService});
+      {super.key,
+      this.healthKitService,
+      this.garminPersonalService,
+      this.isTrajectorySaved});
 
   /// ヘルスケアとのやり取り（テストで差し替える。省略すると実際のヘルスケアを使う）
   final HealthKitService? healthKitService;
@@ -30,6 +33,10 @@ class GarminImportScreen extends StatefulWidget {
   /// Garmin の Personal API とのやり取り（テストで差し替える。
   /// 省略すると、キーを渡してビルドしたときだけ実際の API を使う）
   final GarminPersonalService? garminPersonalService;
+
+  /// その軌跡（グループ ID）をもう保存しているか（テストで差し替える。
+  /// 省略すると、保存した軌跡（TrajectoryStore）から調べる）
+  final Future<bool> Function(String groupId)? isTrajectorySaved;
 
   @override
   State<GarminImportScreen> createState() => _GarminImportScreenState();
@@ -39,6 +46,8 @@ class _GarminImportScreenState extends State<GarminImportScreen>
     with SingleTickerProviderStateMixin {
   late final HealthKitService _healthKitService =
       widget.healthKitService ?? HealthKitService();
+  late final Future<bool> Function(String groupId) _isTrajectorySaved =
+      widget.isTrajectorySaved ?? TrajectoryStore.contains;
   final List<GarminActivityData> _importedActivities = []; // ファイルから読み込んだもの
   bool _isLoading = false;
   double _userHeightCm = defaultUserHeightCm;
@@ -69,6 +78,11 @@ class _GarminImportScreenState extends State<GarminImportScreen>
   List<SmartwatchWorkout> _syncedWorkouts = [];
   Set<String> _savedGroupIds = {};
   final Set<String> _selectedWorkoutGroupIds = {}; // 保存対象として選んだワークアウト
+
+  // 同期した一覧（Apple Watch・Garmin）で、インポート済みを隠すか。
+  // 初めは出し、煩わしければチップで隠す。選んだ状態は覚えておき、2 つのタブで同じにする
+  static const String _hideImportedKey = 'import_hide_imported';
+  bool _hideImported = false;
 
   // コーチマークで照らすもの（#180）
   static const String _coachMarkShownKey = 'coach_mark_import_shown';
@@ -108,6 +122,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
   void initState() {
     super.initState();
     _loadUserHeight();
+    _loadHideImported();
     _initHealthKit();
   }
 
@@ -300,7 +315,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       final savedGroupIds = <String>{};
       for (final workout in workouts) {
         final groupId = workout.activity.generateGroupId();
-        if (await TrajectoryStore.contains(groupId)) {
+        if (await _isTrajectorySaved(groupId)) {
           savedGroupIds.add(groupId);
         }
       }
@@ -367,7 +382,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       final savedGroupIds = <String>{};
       for (final activity in activities) {
         final groupId = activity.generateGroupId();
-        if (await TrajectoryStore.contains(groupId)) {
+        if (await _isTrajectorySaved(groupId)) {
           savedGroupIds.add(groupId);
         }
       }
@@ -433,7 +448,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       final groupId = activity.generateGroupId();
       if (queuedGroupIds.contains(groupId)) {
         alreadyQueued++;
-      } else if (await TrajectoryStore.contains(groupId)) {
+      } else if (await _isTrajectorySaved(groupId)) {
         alreadySaved++;
         _savedGroupIds.add(groupId);
       } else {
@@ -452,6 +467,20 @@ class _GarminImportScreenState extends State<GarminImportScreen>
 
   bool _isSelected(SmartwatchWorkout workout) =>
       _selectedWorkoutGroupIds.contains(workout.activity.generateGroupId());
+
+  /// 「インポート済みを隠す」の状態を読み込む（保存していなければ出す）
+  Future<void> _loadHideImported() async {
+    final prefs = await SharedPreferences.getInstance();
+    final hide = prefs.getBool(_hideImportedKey) ?? false;
+    if (!mounted) return;
+    setState(() => _hideImported = hide);
+  }
+
+  Future<void> _setHideImported(bool hide) async {
+    setState(() => _hideImported = hide);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_hideImportedKey, hide);
+  }
 
   /// SharedPreferencesから身長を読み込み
   Future<void> _loadUserHeight() async {
@@ -726,6 +755,58 @@ class _GarminImportScreenState extends State<GarminImportScreen>
     );
   }
 
+  /// 同期した一覧（Apple Watch・Garmin）。インポート済みが 1 件でもあれば上に絞り込みのチップを出し、
+  /// 選んでいるあいだはインポート済みを一覧から外す。
+  /// [itemName] は、全部が隠れたときの一言に使う（「ワークアウト」「アクティビティ」）
+  List<Widget> _buildSyncedList<T>({
+    required List<T> items,
+    required GarminActivityData Function(T item) activityOf,
+    required Widget Function(T item) buildTile,
+    required String itemName,
+  }) {
+    bool isImported(T item) =>
+        _savedGroupIds.contains(activityOf(item).generateGroupId());
+    final importedCount = items.where(isImported).length;
+    final visible = _hideImported
+        ? items.where((item) => !isImported(item)).toList()
+        : items;
+    return [
+      if (importedCount > 0) _buildHideImportedChip(importedCount),
+      if (visible.isEmpty && importedCount > 0)
+        _buildListMessage(
+            '新しい$itemNameはありません（インポート済みの $importedCount 件を隠しています）'),
+      for (final item in visible) buildTile(item),
+    ];
+  }
+
+  /// 「インポート済みを隠す」の絞り込みのチップ（左端を下の一覧のカードに揃える）
+  ///
+  /// - デザイン定義書の「secondaryContainer：補助の操作（絞り込み）」に従い、Material 3 の
+  ///   FilterChip の標準どおり、選んでいるときは secondaryContainer で塗って ✓ を付ける
+  /// - 文字は定義書のチップの labelMedium（色は FilterChip の標準と同じく、状態で変える）
+  /// - 見た目の高さは 32。タップできる範囲は定義書のとおり 48 のままにする
+  Widget _buildHideImportedChip(int importedCount) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg, AppSpacing.xs, AppSpacing.lg, 0),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: FilterChip(
+          label: Text('インポート済みを隠す $importedCount 件'),
+          labelStyle: theme.textTheme.labelMedium?.copyWith(
+            color: _hideImported
+                ? colorScheme.onSecondaryContainer
+                : colorScheme.onSurfaceVariant,
+          ),
+          selected: _hideImported,
+          onSelected: _setHideImported,
+        ),
+      ),
+    );
+  }
+
   /// 一覧の 1 件。ワークアウトとファイルで同じ形にする（種類・日時・距離と歩数）
   Widget _buildActivityCard({
     required GarminActivityData activity,
@@ -825,7 +906,12 @@ class _GarminImportScreenState extends State<GarminImportScreen>
         )
       else if (!_hasSynced && _isHealthKitConnected)
         _buildListMessage('「データを同期」を押してください'),
-      for (final workout in _syncedWorkouts) _buildSyncedWorkoutTile(workout),
+      ..._buildSyncedList(
+        items: _syncedWorkouts,
+        activityOf: (workout) => workout.activity,
+        buildTile: _buildSyncedWorkoutTile,
+        itemName: 'ワークアウト',
+      ),
       const SizedBox(height: AppSpacing.lg),
     ];
   }
@@ -905,8 +991,12 @@ class _GarminImportScreenState extends State<GarminImportScreen>
         _buildListMessage('ルートのあるアクティビティが見つかりませんでした')
       else if (!_hasGarminSynced)
         _buildListMessage('「データを同期」を押してください'),
-      for (final activity in _garminActivities)
-        _buildGarminActivityTile(activity),
+      ..._buildSyncedList(
+        items: _garminActivities,
+        activityOf: (activity) => activity,
+        buildTile: _buildGarminActivityTile,
+        itemName: 'アクティビティ',
+      ),
       if (_hasGarminSynced) _buildLoadEarlierGarmin(),
       const SizedBox(height: AppSpacing.lg),
     ];
@@ -958,7 +1048,8 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       title: '${activity.activityName}（Garmin）',
       enabled: !isSaved,
       checked: isSaved ? null : isSelected,
-      onTap: isSaved || _isLoading ? null : () => _toggleGarminActivity(activity),
+      onTap:
+          isSaved || _isLoading ? null : () => _toggleGarminActivity(activity),
       trailing: isSaved
           ? Text(
               'インポート済み',

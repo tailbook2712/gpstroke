@@ -46,15 +46,53 @@ class _RecordingGarminService extends GarminPersonalService {
   }
 }
 
+/// 決まったアクティビティを返す Garmin の代わり
+class _ListGarminService extends GarminPersonalService {
+  _ListGarminService(this.activities)
+      : super(
+            client: MockClient((_) async => http.Response('', 500)),
+            apiKey: 'k');
+
+  final List<GarminActivityData> activities;
+
+  @override
+  Future<List<GarminActivityData>> fetchActivities({
+    required double userHeightCm,
+    required DateTime from,
+    required DateTime to,
+  }) async =>
+      activities;
+}
+
+GarminActivityData _activity(String name, DateTime recordDate) =>
+    GarminActivityData(
+      activityName: name,
+      positions: const [],
+      recordDate: recordDate,
+      distance: 1.2,
+      steps: 1500,
+    );
+
 Future<void> _open(WidgetTester tester,
-    {required bool healthKit, GarminPersonalService? garmin}) async {
+    {required bool healthKit,
+    GarminPersonalService? garmin,
+    Set<String> savedGroupIds = const {}}) async {
   await tester.pumpWidget(MaterialApp(
     theme: AppTheme.light(),
     home: GarminImportScreen(
       healthKitService: _FakeHealthKitService(available: healthKit),
       garminPersonalService: garmin,
+      isTrajectorySaved: (groupId) async => savedGroupIds.contains(groupId),
     ),
   ));
+  await tester.pumpAndSettle();
+}
+
+/// Garmin のタブを開いて同期する
+Future<void> _syncGarmin(WidgetTester tester) async {
+  await tester.tap(find.text('Garmin'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('データを同期'));
   await tester.pumpAndSettle();
 }
 
@@ -73,8 +111,7 @@ void main() {
     expect(find.text('Garmin'), findsNothing);
   });
 
-  testWidgets('Garmin を渡すと、短い名前の 3 つのタブになり、Garmin のタブで同期できる',
-      (tester) async {
+  testWidgets('Garmin を渡すと、短い名前の 3 つのタブになり、Garmin のタブで同期できる', (tester) async {
     await _open(tester, healthKit: true, garmin: _garmin());
     expect(find.text('Apple Watch'), findsOneWidget);
     expect(find.text('ファイル'), findsOneWidget);
@@ -86,8 +123,7 @@ void main() {
     expect(find.text('「データを同期」を押してください'), findsOneWidget);
   });
 
-  testWidgets('ヘルスケアが使えない端末でも、Garmin を渡せばファイルと Garmin のタブになる',
-      (tester) async {
+  testWidgets('ヘルスケアが使えない端末でも、Garmin を渡せばファイルと Garmin のタブになる', (tester) async {
     await _open(tester, healthKit: false, garmin: _garmin());
     expect(find.text('Apple Watch'), findsNothing);
     expect(find.text('ファイル'), findsOneWidget);
@@ -107,16 +143,16 @@ void main() {
     final today = DateTime(now.year, now.month, now.day);
     final firstFrom = today.subtract(const Duration(days: 30));
     expect(garmin.calls.single, (from: firstFrom, to: today));
-    expect(find.text('${formatListDate(firstFrom)} 以降を表示しています'),
-        findsOneWidget);
+    expect(
+        find.text('${formatListDate(firstFrom)} 以降を表示しています'), findsOneWidget);
 
     await tester.tap(find.text('さらに前の 30 日を読み込む'));
     await tester.pumpAndSettle();
     final secondTo = firstFrom.subtract(const Duration(days: 1));
     final secondFrom = secondTo.subtract(const Duration(days: 30));
     expect(garmin.calls.last, (from: secondFrom, to: secondTo));
-    expect(find.text('${formatListDate(secondFrom)} 以降を表示しています'),
-        findsOneWidget);
+    expect(
+        find.text('${formatListDate(secondFrom)} 以降を表示しています'), findsOneWidget);
   });
 
   testWidgets('同期に失敗したら知らせる', (tester) async {
@@ -125,7 +161,63 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('データを同期'));
     await tester.pumpAndSettle();
-    expect(find.text('Garmin のアクティビティを読み込めませんでした。もう一度お試しください。'),
-        findsOneWidget);
+    expect(
+        find.text('Garmin のアクティビティを読み込めませんでした。もう一度お試しください。'), findsOneWidget);
+  });
+
+  group('インポート済みを隠す', () {
+    final fresh = _activity('新しい散歩', DateTime(2026, 12, 20, 9));
+    final imported = _activity('取り込んだ散歩', DateTime(2026, 12, 19, 9));
+
+    testWidgets('初めは「インポート済み」として出し、チップを選ぶと隠す。選んだ状態は覚えておく', (tester) async {
+      await _open(tester,
+          healthKit: false,
+          garmin: _ListGarminService([fresh, imported]),
+          savedGroupIds: {imported.generateGroupId()});
+      await _syncGarmin(tester);
+      expect(find.text('インポート済みを隠す 1 件'), findsOneWidget);
+      expect(find.text('新しい散歩（Garmin）'), findsOneWidget);
+      expect(find.text('取り込んだ散歩（Garmin）'), findsOneWidget);
+      expect(find.text('インポート済み'), findsOneWidget);
+
+      await tester.tap(find.text('インポート済みを隠す 1 件'));
+      await tester.pumpAndSettle();
+      expect(find.text('新しい散歩（Garmin）'), findsOneWidget);
+      expect(find.text('取り込んだ散歩（Garmin）'), findsNothing);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('import_hide_imported'), isTrue);
+    });
+
+    testWidgets('前に「隠す」を選んでいれば、初めから隠す', (tester) async {
+      SharedPreferences.setMockInitialValues(
+          {'coach_mark_import_shown': true, 'import_hide_imported': true});
+      await _open(tester,
+          healthKit: false,
+          garmin: _ListGarminService([fresh, imported]),
+          savedGroupIds: {imported.generateGroupId()});
+      await _syncGarmin(tester);
+      expect(find.text('取り込んだ散歩（Garmin）'), findsNothing);
+    });
+
+    testWidgets('隠していて全部インポート済みなら、隠していることを一言で知らせる', (tester) async {
+      SharedPreferences.setMockInitialValues(
+          {'coach_mark_import_shown': true, 'import_hide_imported': true});
+      await _open(tester,
+          healthKit: false,
+          garmin: _ListGarminService([fresh, imported]),
+          savedGroupIds: {fresh.generateGroupId(), imported.generateGroupId()});
+      await _syncGarmin(tester);
+      expect(
+          find.text('新しいアクティビティはありません（インポート済みの 2 件を隠しています）'), findsOneWidget);
+    });
+
+    testWidgets('インポート済みが無ければ、チップを出さない', (tester) async {
+      await _open(tester,
+          healthKit: false, garmin: _ListGarminService([fresh, imported]));
+      await _syncGarmin(tester);
+      expect(find.textContaining('インポート済みを隠す'), findsNothing);
+      expect(find.text('新しい散歩（Garmin）'), findsOneWidget);
+      expect(find.text('取り込んだ散歩（Garmin）'), findsOneWidget);
+    });
   });
 }
