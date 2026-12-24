@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
@@ -56,6 +57,16 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
 
   double? savedCanvasWidth;
   double? savedCanvasHeight;
+
+  // 保存時のキャンバス → 今の画面の、位置の比（軌跡の位置と下絵を、同じ比で合わせる）
+  double _canvasScaleX = 1.0;
+  double _canvasScaleY = 1.0;
+
+  // 下絵（下絵を使って作った作品だけ。#63）。初めは隠し、AppBar のボタンで重ねる。
+  // 画像は、初めて出すときに読み込む
+  File? _guideImageFile;
+  bool _showGuideImage = false;
+  bool _isLoadingGuideImage = false;
 
   // スライドショー機能の状態管理
   bool _isSlideshowPlaying = false;
@@ -331,6 +342,8 @@ class _ArtworkDetailScreenState extends State<ArtworkDetailScreen>
       // スケーリング比率を計算（保存時→現在）
       double scaleRatioX = currentBodyWidth / savedCanvasWidth!;
       double scaleRatioY = currentBodyHeight / savedCanvasHeight!;
+      _canvasScaleX = scaleRatioX;
+      _canvasScaleY = scaleRatioY;
 
       // デバッグ出力
       if (_debugMode) {
@@ -621,6 +634,59 @@ _currentTrajectoryIndex = -1;
   Future<void> _confirmDelete() async {
     if (!await confirmArtworkDelete(context) || !mounted) return;
     Navigator.pop(context, true);
+  }
+
+  /// 下絵の表示を切り替える。初めて出すときに画像を読み込む（端末内に無ければ Firestore から）
+  Future<void> _toggleGuideImage() async {
+    if (_showGuideImage) {
+      setState(() => _showGuideImage = false);
+      return;
+    }
+    if (_guideImageFile == null) {
+      setState(() => _isLoadingGuideImage = true);
+      final file = await ArtworkStore.loadGuideImage(widget.artwork.id);
+      if (!mounted) return;
+      setState(() {
+        _isLoadingGuideImage = false;
+        _guideImageFile = file;
+      });
+      if (file == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('下絵を読み込めませんでした。通信環境を確かめて、もう一度お試しください。')),
+        );
+        return;
+      }
+    }
+    setState(() => _showGuideImage = true);
+  }
+
+  /// 下絵のレイヤー（Stack の左上に、大きさの制約なしで置く）
+  ///
+  /// 制作のキャンバスと同じ形（保存したときのキャンバスの枠の中に、横幅に合わせて縦は中央に描き、
+  /// 動かしてから枠の中心を基準に拡大縮小する）に描き、軌跡の位置と同じ比で今の画面に合わせる
+  Widget _buildGuideImageLayer(GuideImagePlacement placement, File file) {
+    return IgnorePointer(
+      child: Transform(
+        alignment: Alignment.topLeft,
+        transform: Matrix4.diagonal3Values(_canvasScaleX, _canvasScaleY, 1),
+        child: SizedBox(
+          width: placement.boxWidth,
+          height: placement.boxHeight,
+          child: ClipRect(
+            child: Transform.translate(
+              offset: Offset(placement.x, placement.y),
+              child: Transform.scale(
+                scale: placement.scale,
+                child: Opacity(
+                  opacity: placement.opacity,
+                  child: Image.file(file, fit: BoxFit.fitWidth),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   // 共有ボタン: 共有していない作品は、地図を公開するかを選んでからリンクを作って送る。
@@ -1801,6 +1867,20 @@ _currentTrajectoryIndex = -1;
           style: theme.textTheme.titleMedium,
         ),
         actions: [
+          // 下絵を使って作った作品だけ、下絵を重ねるボタンを出す（初めは隠す。#63）
+          if (widget.artwork.guideImage != null)
+            IconButton(
+              isSelected: _showGuideImage,
+              icon: _isLoadingGuideImage
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator.adaptive(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.image_rounded),
+              tooltip: _showGuideImage ? '下絵を隠す' : '下絵を表示',
+              onPressed: _isLoadingGuideImage ? null : _toggleGuideImage,
+            ),
           if (_trajectories.isNotEmpty)
             IconButton(
               key: _shareButtonKey,
@@ -1863,6 +1943,31 @@ _currentTrajectoryIndex = -1;
         color: appColors.canvasBackground,
         child: Stack(
           children: [
+            // 下絵（軌跡の下に重ねる。#63）。スライドショーで地図を出しているあいだは、
+            // 地図のフェードに合わせて隠す（動きを減らす設定では、フェードせずに出し入れする）
+            if (_showGuideImage &&
+                _guideImageFile != null &&
+                widget.artwork.guideImage != null)
+              Positioned(
+                left: 0,
+                top: 0,
+                child: AnimatedBuilder(
+                  animation: _mapTransitionController,
+                  builder: (context, child) {
+                    final isMapShown =
+                        _isShowingMap && _currentTrajectoryDetails != null;
+                    final transition = !isMapShown
+                        ? 0.0
+                        : reduceMotion
+                            ? (_mapTransitionController.value > 0 ? 1.0 : 0.0)
+                            : _mapTransitionController.value;
+                    return Opacity(opacity: 1.0 - transition, child: child);
+                  },
+                  child: _buildGuideImageLayer(
+                      widget.artwork.guideImage!, _guideImageFile!),
+                ),
+              ),
+
             // 背景地図表示（Web Mercator対応版）
             if (_isShowingMap && _currentTrajectoryDetails != null)
               Positioned.fill(
