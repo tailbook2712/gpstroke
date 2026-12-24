@@ -541,6 +541,20 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
             '回転 ${item.rotation}, スケール ${item.scale}');
       }
 
+      // 下絵を使っていれば、画像と置き方も作品に残す（作品の詳細で重ねて見られるように。#63）。
+      // 置き方は、下絵を描いているキャンバスの枠（canvasSize）の中での値
+      final guideImageFile = _guideImage;
+      final guideImage = guideImageFile == null
+          ? null
+          : GuideImagePlacement(
+              x: _guideImagePosition.dx,
+              y: _guideImagePosition.dy,
+              scale: _guideImageScale,
+              opacity: _guideImageOpacity,
+              boxWidth: canvasSize.width,
+              boxHeight: canvasSize.height,
+            );
+
       final now = DateTime.now();
       final artwork = Artwork(
         id: artworkId,
@@ -553,8 +567,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         strokes: strokes,
         totalDistanceKm: totalDistance,
         totalSteps: totalSteps,
+        guideImage: guideImage,
       );
-      await ArtworkStore.save(artwork, pngBytes);
+      final guideImageError = await ArtworkStore.save(artwork, pngBytes,
+          guideImageFile: guideImageFile);
 
       // 作品に使った軌跡は、作品の strokes から使用済みと判定される
       temporarilyUsedGroupIds.clear();
@@ -577,7 +593,11 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('作品を保存しました')),
+          SnackBar(
+            content: Text(guideImageError == null
+                ? '作品を保存しました'
+                : '作品を保存しました（下絵は保存できませんでした）'),
+          ),
         );
         // 制作のホームに戻る（作品に使った軌跡は、軌跡リストから外れる）
         _returnToHome();

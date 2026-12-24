@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -57,7 +58,12 @@ void main() {
   final walkB = _trajectory('walk-b', 41.80);
   final placedAt = DateTime(2026, 11, 21, 10, 0);
 
-  Artwork artwork({String? shareId, bool? showLocation}) => Artwork(
+  // 下絵の置き方（下絵を使って作った作品。#63）
+  const placement = GuideImagePlacement(
+      x: 12.5, y: -30.0, scale: 1.4, opacity: 0.5, boxWidth: 390.0, boxHeight: 560.0);
+
+  Artwork artwork({String? shareId, bool? showLocation, GuideImagePlacement? guideImage}) =>
+      Artwork(
         id: 'artwork_1795749749920',
         name: '函館の鳥',
         createdAt: DateTime(2026, 11, 26, 15, 0),
@@ -79,6 +85,7 @@ void main() {
         totalSteps: 640,
         shareId: shareId,
         showLocation: showLocation,
+        guideImage: guideImage,
       );
 
   group('Artwork の保存形式', () {
@@ -149,6 +156,38 @@ void main() {
       expect(hidden.copyWith(showLocation: true).showLocation, isTrue);
     });
 
+    test('下絵の置き方を保存して読み直せる（下絵を使っていない作品は null）', () {
+      final restored = Artwork.fromFirestore(
+          'artwork_1795749749920', artwork(guideImage: placement).toFirestore());
+      expect(restored.guideImage?.toMap(), placement.toMap());
+
+      expect(artwork().toFirestore()['guideImage'], isNull);
+      expect(Artwork.fromFirestore('a', artwork().toFirestore()).guideImage, isNull);
+    });
+
+    test('下絵の置き方が壊れていれば、下絵なしとして読む', () {
+      final data = artwork().toFirestore();
+      for (final broken in [
+        'x',
+        {'x': 1, 'y': 2, 'scale': 1, 'opacity': 0.5, 'boxWidth': 390},
+        {'x': 1, 'y': 2, 'scale': 1, 'opacity': 0.5, 'boxWidth': 390, 'boxHeight': 0},
+        {'x': '1', 'y': 2, 'scale': 1, 'opacity': 0.5, 'boxWidth': 390, 'boxHeight': 560},
+      ]) {
+        expect(Artwork.fromFirestore('a', {...data, 'guideImage': broken}).guideImage, isNull);
+      }
+    });
+
+    test('下絵の置き方は、共有の設定を書き換えても残り、clearGuideImage で消せる', () {
+      final withGuide = artwork(shareId: 'abc', guideImage: placement);
+      expect(withGuide.copyWith(clearShareId: true).guideImage?.toMap(), placement.toMap());
+      expect(withGuide.copyWith(showLocation: true).guideImage?.toMap(), placement.toMap());
+
+      final cleared = withGuide.copyWith(clearGuideImage: true);
+      expect(cleared.guideImage, isNull);
+      expect(cleared.toFirestore()['guideImage'], isNull);
+      expect(cleared.shareId, 'abc');
+    });
+
     test('Stroke.listFrom は読めない要素を飛ばす', () {
       final strokes = Stroke.listFrom([
         {'trajectoryId': 'a', 'x': 1, 'y': 2},
@@ -203,6 +242,19 @@ void main() {
       expect(payload['strokeCount'], 2);
       expect(payload['artworkName'], '函館の鳥');
       expect(payload['totalSteps'], 640);
+    });
+
+    test('下絵は、作品詳細・共有に渡すキャンバスの状態にも共有データにも入れない', () async {
+      final data = artwork(shareId: 'saved-share-id', guideImage: placement)
+          .toCanvasData({'walk-a': walkA, 'walk-b': walkB});
+      expect(jsonEncode(data).toLowerCase().contains('guide'), isFalse);
+
+      final payload = await ArtworkShareService.buildSharePayload(
+        data,
+        shareId: 'saved-share-id',
+        ownerUid: 'uid',
+      );
+      expect(jsonEncode(payload).toLowerCase().contains('guide'), isFalse);
     });
 
     test('地図を公開しない共有データには、緯度経度を一つも入れない', () async {
