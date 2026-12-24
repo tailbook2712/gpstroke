@@ -23,6 +23,7 @@ import 'utils/utils.dart';
 import 'polyline_painter.dart';
 import 'widgets/adaptive_dialog_action.dart';
 import 'widgets/artwork_delete_dialog.dart';
+import 'widgets/share_link_tile.dart';
 
 /// 作品詳細：作品を大きく出し、共有・スライドショーを右上に置く
 ///
@@ -783,8 +784,8 @@ _currentTrajectoryIndex = -1;
       subtitle: Text(busy
           ? '共有ページを書き換えています'
           : value
-              ? '各ストロークを歩いた場所が地図に出ます。自宅の周りなど、知られたくない場所がないか確かめてください'
-              : '地図は出しません。ストロークの形と、記録日時・歩数・距離だけを見せます'),
+              ? '歩いた場所が地図に出ます。知られたくない場所がないか確かめてください'
+              : '形と記録（日時・歩数・距離）だけを見せます'),
       value: value,
       onChanged: busy ? null : onChanged,
     );
@@ -833,9 +834,12 @@ _currentTrajectoryIndex = -1;
     }
   }
 
-  // 共有中の作品: 地図の公開を切り替えるか、リンクを送り直すか、共有を停止するかを選ぶ
+  // 共有中の作品: リンクをコピーするか、地図の公開を切り替えるか、リンクを送り直すか、
+  // 共有を停止するかを選ぶ
   //
-  // 地図の公開は、シートを開いたまま切り替えて、同じリンクのページを書き換える
+  // 地図の公開は、シートを開いたまま切り替えて、同じリンクのページを書き換える。
+  // リンクをコピーしたときは、シートを閉じてからスナックバーで知らせる
+  // （シートを開いたままだと、スナックバーがシートの裏に隠れるため）
   Future<void> _showSharingSheet() async {
     final shareId = _shareId;
     if (shareId == null) return;
@@ -892,13 +896,9 @@ _currentTrajectoryIndex = -1;
                     style: Theme.of(sheetContext).textTheme.titleMedium,
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                      AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
-                  child: SelectableText(
-                    ArtworkShareService.buildShareUrl(shareId),
-                    style: _sheetNoteStyle(sheetContext),
-                  ),
+                ShareLinkTile(
+                  url: ArtworkShareService.buildShareUrl(shareId),
+                  onCopied: () => Navigator.pop(sheetContext, 'copied'),
                 ),
                 _buildShowLocationTile(
                   value: pendingShowLocation ?? _showLocation,
@@ -941,6 +941,11 @@ _currentTrajectoryIndex = -1;
       ),
     );
     if (!mounted) return;
+    if (action == 'copied') {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('リンクをコピーしました')));
+    }
     if (action == 'resend') await _shareArtwork();
     if (action == 'stop') await _confirmStopSharing();
   }
