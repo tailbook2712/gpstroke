@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'artwork.dart';
 import 'artwork_share_service.dart';
 import 'auth_service.dart';
+import 'draft_store.dart';
 import 'legacy_canvas_conversion.dart';
 import 'trajectory_store.dart';
 
@@ -23,6 +24,8 @@ import 'trajectory_store.dart';
 /// 作品は軌跡を参照（Stroke.trajectoryId）で持ち、座標は TrajectoryStore から読む。
 /// 作品画像（ギャラリーのサムネイル）は `users/{userId}/artwork_images/{artworkId}`
 /// に別に保存し（作品の一覧を読むときに画像まで読まないため）、端末内にもキャッシュする。
+/// 下絵を使って作った作品は、下絵の画像も `users/{userId}/artwork_guide_images/{artworkId}`
+/// に別に保存する（作品の詳細で重ねて見るときだけ読む。#63）。
 ///
 /// 作品は件数が少なく 1 件が小さいため、アプリの起動時に [refresh] でサーバーから
 /// すべて読み、以降はメモリに持った一覧を使う（別の端末で削除した作品も起動時に反映される）。
@@ -76,6 +79,10 @@ class ArtworkStore {
           String userId, String artworkId) =>
       _userDoc(userId).collection('artwork_images').doc(artworkId);
 
+  static DocumentReference<Map<String, dynamic>> _guideImageDoc(
+          String userId, String artworkId) =>
+      _userDoc(userId).collection('artwork_guide_images').doc(artworkId);
+
   /// 作品を新しい順に返す
   static Future<List<Artwork>> loadAll() async {
     final memory = await _loadMemory(_userId);
@@ -110,17 +117,41 @@ class ArtworkStore {
   }
 
   /// 作品を保存する（[png] は作品画像）
-  static Future<void> save(Artwork artwork, Uint8List png) async {
+  ///
+  /// 下絵を使って作った作品（[Artwork.guideImage] がある）は、[guideImageFile] の画像も
+  /// 保存する。下絵だけ保存できなかった場合は、下絵なしで作品を保存し、理由を返す
+  /// （下絵を使っていない、または保存できた場合は null）
+  static Future<String?> save(Artwork artwork, Uint8List png,
+      {File? guideImageFile}) async {
     final userId = _userId;
     final image = await Isolate.run(() => compressArtworkImage(png));
     await _saveImage(userId, artwork.id, image.bytes);
+
+    var saved = artwork;
+    String? guideImageError;
+    if (artwork.guideImage != null) {
+      try {
+        if (guideImageFile == null) {
+          throw StateError('下絵の画像が渡されていません');
+        }
+        final bytes = await DraftStore.guideImageBytesToStore(guideImageFile);
+        await _saveGuideImage(userId, artwork.id, bytes);
+      } catch (e) {
+        print('❌ 作品の下絵の保存エラー (${artwork.id}): $e');
+        guideImageError = '$e';
+        saved = artwork.copyWith(clearGuideImage: true);
+      }
+    }
+
     await _waitForServer(
-      _collection(userId).doc(artwork.id).set(artwork.toFirestore()),
+      _collection(userId).doc(artwork.id).set(saved.toFirestore()),
       description: '作品の保存 (${artwork.id})',
     );
-    (await _loadMemory(userId))[artwork.id] = artwork;
+    (await _loadMemory(userId))[artwork.id] = saved;
     print('✅ 作品を保存しました: ${artwork.id}'
-        '（ストローク ${artwork.strokes.length}本・画像 ${image.bytes.length} bytes）');
+        '（ストローク ${artwork.strokes.length}本・画像 ${image.bytes.length} bytes'
+        '${saved.guideImage != null ? '・下絵あり' : ''}）');
+    return guideImageError;
   }
 
   /// 共有したときの共有 ID と、共有ページで歩いた場所（地図）を公開したかを作品に保存する
@@ -188,7 +219,7 @@ class ArtworkStore {
 
   /// 作品を削除する
   ///
-  /// 作品画像と、共有していれば共有データ（位置情報を含む公開データ）も削除する。
+  /// 作品画像・下絵の画像と、共有していれば共有データ（位置情報を含む公開データ）も削除する。
   /// 作品に使っていた軌跡は、作品がなくなることで軌跡リストに戻る
   static Future<void> delete(Artwork artwork) async {
     final userId = _userId;
@@ -202,6 +233,15 @@ class ArtworkStore {
       print('❌ 作品画像の削除エラー (${artwork.id}): $e');
     }
 
+    if (artwork.guideImage != null) {
+      try {
+        await _waitForServer(_guideImageDoc(userId, artwork.id).delete(),
+            description: '作品の下絵の削除 (${artwork.id})');
+      } catch (e) {
+        print('❌ 作品の下絵の削除エラー (${artwork.id}): $e');
+      }
+    }
+
     await _waitForServer(_collection(userId).doc(artwork.id).delete(),
         description: '作品の削除 (${artwork.id})');
     (await _loadMemory(userId)).remove(artwork.id);
@@ -210,6 +250,7 @@ class ArtworkStore {
     // （移行前の端末で消さずにおくと、移行のときに作品が作り直されてしまう）
     for (final file in [
       await _imageCacheFile(userId, artwork.id),
+      await _guideImageCacheFile(userId, artwork.id),
       ...await _legacyFilesOf(userId, artwork.id),
     ]) {
       try {
@@ -255,6 +296,32 @@ class ArtworkStore {
       return cacheFile;
     } catch (e) {
       print('❌ 作品画像の取得エラー ($artworkId): $e');
+      return null;
+    }
+  }
+
+  /// 作品の下絵の画像を返す（下絵がない・取得できない場合は null）
+  ///
+  /// 端末内にあればそれを使い、なければ Firestore から取得してキャッシュする
+  static Future<File?> loadGuideImage(String artworkId) async {
+    final userId = _userId;
+    final cacheFile = await _guideImageCacheFile(userId, artworkId);
+    if (await cacheFile.exists()) return cacheFile;
+
+    try {
+      final snapshot = await _guideImageDoc(userId, artworkId)
+          .get()
+          .timeout(_serverReadTimeout);
+      final value = snapshot.data()?['image'];
+      if (value is! Blob) {
+        print('❌ 作品の下絵が見つかりません: $artworkId');
+        return null;
+      }
+      await cacheFile.parent.create(recursive: true);
+      await cacheFile.writeAsBytes(value.bytes, flush: true);
+      return cacheFile;
+    } catch (e) {
+      print('❌ 作品の下絵の取得エラー ($artworkId): $e');
       return null;
     }
   }
@@ -515,6 +582,20 @@ class ArtworkStore {
     );
   }
 
+  static Future<void> _saveGuideImage(
+      String userId, String artworkId, Uint8List bytes) async {
+    final cacheFile = await _guideImageCacheFile(userId, artworkId);
+    await cacheFile.parent.create(recursive: true);
+    await cacheFile.writeAsBytes(bytes, flush: true);
+    await _waitForServer(
+      _guideImageDoc(userId, artworkId).set({
+        'image': Blob(bytes),
+        'updatedAt': Timestamp.now(),
+      }),
+      description: '作品の下絵の保存 ($artworkId)',
+    );
+  }
+
   /// 共有データを削除する
   ///
   /// 共有 ID を作品に保存していなかった頃に共有した作品は、作品 ID から導いた
@@ -549,6 +630,14 @@ class ArtworkStore {
   static Future<File> _imageCacheFile(String userId, String artworkId) async {
     final directory = await getApplicationDocumentsDirectory();
     return File('${directory.path}/artwork_images/$userId/$artworkId.png');
+  }
+
+  /// 端末内の下絵の画像（LegacyDataCleanup が消す `artworks/` とは別のフォルダにする）
+  static Future<File> _guideImageCacheFile(
+      String userId, String artworkId) async {
+    final directory = await getApplicationDocumentsDirectory();
+    return File(
+        '${directory.path}/artwork_guide_images/$userId/$artworkId.jpg');
   }
 
   /// 以前の形式で端末に保存していた作品画像

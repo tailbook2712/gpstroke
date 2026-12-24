@@ -349,15 +349,7 @@ class DraftStore {
     // （キャッシュは Firestore に保存したとき、または Firestore から取得したときに作る）
     if (source.absolute.path == cacheFile.absolute.path) return;
 
-    final Uint8List bytes;
-    if (source.parent.absolute.path == cacheFile.parent.absolute.path &&
-        await source.length() <= maxGuideImageBytes) {
-      // 別の下書き用に圧縮済みの下絵は、圧縮し直さずに使う
-      bytes = await source.readAsBytes();
-    } else {
-      final original = await source.readAsBytes();
-      bytes = await Isolate.run(() => compressGuideImage(original));
-    }
+    final bytes = await guideImageBytesToStore(source);
 
     await _waitForServer(
       _guideImageDoc(draftId).set({
@@ -372,6 +364,20 @@ class DraftStore {
       await cacheFile.writeAsBytes(bytes, flush: true);
     }
     print('✅ 下絵をFirestoreに保存しました: $draftId (${bytes.length} bytes)');
+  }
+
+  /// 下絵の画像を、Firestore に保存するバイト列にする（下書きと作品で使う）
+  ///
+  /// 下書きの下絵として圧縮済みのもの（端末内のキャッシュにあり、上限以下）は圧縮し直さない。
+  /// それ以外は Firestore に収まる大きさの JPEG にする（別の Isolate で実行する）
+  static Future<Uint8List> guideImageBytesToStore(File source) async {
+    final cacheDirectory = (await _guideImageCacheFile('_')).parent;
+    if (source.parent.absolute.path == cacheDirectory.absolute.path &&
+        await source.length() <= maxGuideImageBytes) {
+      return source.readAsBytes();
+    }
+    final original = await source.readAsBytes();
+    return Isolate.run(() => compressGuideImage(original));
   }
 
   /// 下絵画像を Firestore に収まる大きさの JPEG にする（別の Isolate で実行する）

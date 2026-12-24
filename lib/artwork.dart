@@ -72,10 +72,64 @@ DateTime? parseTime(Object? value) {
   return null;
 }
 
+/// 作品の下絵（制作のときにキャンバスに置いた画像）の置き方（#63）
+///
+/// 画像そのものは `artwork_guide_images/{id}` に別に置く（ArtworkStore）。
+/// 制作のキャンバスでは、下絵を [boxWidth]×[boxHeight]（保存したときのキャンバスの大きさ）の
+/// 枠の中に、横幅に合わせて縦は中央に描き、[x], [y] だけ動かしてから、枠の中心を基準に
+/// [scale] 倍し、[opacity] の濃さで出している。作品の詳細では、同じ形に描いて重ねる
+class GuideImagePlacement {
+  final double x;
+  final double y;
+  final double scale;
+  final double opacity;
+  final double boxWidth;
+  final double boxHeight;
+
+  const GuideImagePlacement({
+    required this.x,
+    required this.y,
+    required this.scale,
+    required this.opacity,
+    required this.boxWidth,
+    required this.boxHeight,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'x': x,
+        'y': y,
+        'scale': scale,
+        'opacity': opacity,
+        'boxWidth': boxWidth,
+        'boxHeight': boxHeight,
+      };
+
+  /// 保存データから作る。読めない場合は null
+  static GuideImagePlacement? fromMap(Object? map) {
+    if (map is! Map) return null;
+    final values = [
+      for (final key in ['x', 'y', 'scale', 'opacity', 'boxWidth', 'boxHeight'])
+        map[key],
+    ];
+    if (values.any((v) => v is! num)) return null;
+    final numbers = values.cast<num>().map((v) => v.toDouble()).toList();
+    if (numbers[4] <= 0 || numbers[5] <= 0) return null;
+    return GuideImagePlacement(
+      x: numbers[0],
+      y: numbers[1],
+      scale: numbers[2],
+      opacity: numbers[3],
+      boxWidth: numbers[4],
+      boxHeight: numbers[5],
+    );
+  }
+}
+
 /// 完成作品
 ///
 /// Firestore の `users/{userId}/artworks/{id}` に、次の形で保存する
-/// （読み書きは ArtworkStore が行う。作品画像は `artwork_images/{id}` に別に置く）。
+/// （読み書きは ArtworkStore が行う。作品画像は `artwork_images/{id}`、
+/// 下絵の画像は `artwork_guide_images/{id}` に別に置く）。
 /// ```
 /// name               string
 /// createdAt          Timestamp
@@ -88,6 +142,7 @@ DateTime? parseTime(Object? value) {
 /// totalSteps         number
 /// shareId            string?  共有したときの共有 ID
 /// showLocation       bool?    共有ページで歩いた場所（地図）を公開するか。未設定は [sharesLocation]
+/// guideImage         map?     下絵の置き方（GuideImagePlacement）。下絵を使って作った作品だけ
 /// schemaVersion      2
 /// ```
 class Artwork {
@@ -109,6 +164,10 @@ class Artwork {
   /// 共有ページで、歩いた場所（地図）を公開するか（未設定なら null）
   final bool? showLocation;
 
+  /// 下絵の置き方（下絵を使わずに作った作品と、下絵を残す前に作った作品は null）。
+  /// 共有ページには出さないため、共有データ（[toCanvasData]）には入れない
+  final GuideImagePlacement? guideImage;
+
   const Artwork({
     required this.id,
     required this.name,
@@ -122,6 +181,7 @@ class Artwork {
     required this.totalSteps,
     this.shareId,
     this.showLocation,
+    this.guideImage,
   });
 
   /// 共有ページで、歩いた場所（地図）を公開するか
@@ -133,12 +193,14 @@ class Artwork {
   static bool isCurrentFormat(Map<String, dynamic> data) =>
       data['schemaVersion'] == schemaVersion;
 
-  /// 一部を変えた作品。[clearShareId] が true なら共有 ID を消す（共有を停止したとき）
+  /// 一部を変えた作品。[clearShareId] が true なら共有 ID を消す（共有を停止したとき）。
+  /// [clearGuideImage] が true なら下絵の置き方を消す（下絵の画像を保存できなかったとき）
   Artwork copyWith({
     String? shareId,
     bool clearShareId = false,
     bool? showLocation,
     DateTime? updatedAt,
+    bool clearGuideImage = false,
   }) =>
       Artwork(
         id: id,
@@ -153,6 +215,7 @@ class Artwork {
         totalSteps: totalSteps,
         shareId: clearShareId ? null : (shareId ?? this.shareId),
         showLocation: showLocation ?? this.showLocation,
+        guideImage: clearGuideImage ? null : guideImage,
       );
 
   Map<String, dynamic> toFirestore() => {
@@ -167,6 +230,7 @@ class Artwork {
         'totalSteps': totalSteps,
         'shareId': shareId,
         'showLocation': showLocation,
+        'guideImage': guideImage?.toMap(),
         'schemaVersion': schemaVersion,
       };
 
@@ -194,6 +258,7 @@ class Artwork {
       totalSteps: (data['totalSteps'] as num?)?.toInt() ?? 0,
       shareId: data['shareId'] as String?,
       showLocation: data['showLocation'] as bool?,
+      guideImage: GuideImagePlacement.fromMap(data['guideImage']),
     );
   }
 
