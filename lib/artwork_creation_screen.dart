@@ -16,6 +16,7 @@ import 'artwork.dart';
 import 'artwork_home_view.dart';
 import 'artwork_store.dart';
 import 'canvas_scale_widgets.dart';
+import 'creation_tutorial_screen.dart';
 import 'draft_list_screen.dart';
 import 'draft_store.dart';
 import 'polyline_painter.dart';
@@ -88,6 +89,11 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   // 軌跡のサイズ定義
   final double trajectorySize = 100.0;
 
+  /// 制作ホームに、作品の作り方のチュートリアルを勧めるカードを出すか（#189）
+  bool _showTutorialCard = false;
+  static const String _tutorialCardDismissedKey =
+      'creation_tutorial_card_dismissed';
+
   // キャンバスのスケール（スケールバーが表す距離、メートル）
   // 制作の開始時に決め、制作中は変更しない（#132）
   double _scaleBarDistanceMeters = CanvasScale.defaultDistance;
@@ -143,6 +149,31 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     }
     // 下書きに使われている軌跡を軌跡リストから外すため、スケールが固定の場合も読み込む
     _reloadDrafts();
+    _loadTutorialCard();
+  }
+
+  /// チュートリアルを勧めるカードを、まだ閉じていなければ出す
+  Future<void> _loadTutorialCard() async {
+    final prefs = await SharedPreferences.getInstance();
+    final dismissed = prefs.getBool(_tutorialCardDismissedKey) ?? false;
+    if (!mounted || dismissed) return;
+    setState(() => _showTutorialCard = true);
+  }
+
+  /// カードを閉じる（次からは出さない。チュートリアルは右上の？からいつでも開ける）
+  Future<void> _dismissTutorialCard() async {
+    setState(() => _showTutorialCard = false);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_tutorialCardDismissedKey, true);
+  }
+
+  /// 作品の作り方のチュートリアルを開く（練習用の軌跡は、この画面の外に出ない）
+  void _openTutorial() {
+    if (_showTutorialCard) _dismissTutorialCard();
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (context) => const CreationTutorialScreen()),
+    );
   }
 
   @override
@@ -1698,7 +1729,16 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     // キャンバスに入る前の制作ホーム: 新しいキャンバスのスケールを選ぶか、下書きを開く
     if (!_scaleDecided) {
       return Scaffold(
-        appBar: AppBar(title: const Text('作品の制作')),
+        appBar: AppBar(
+          title: const Text('作品の制作'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.help_outline_rounded),
+              tooltip: '作品の作り方',
+              onPressed: _openTutorial,
+            ),
+          ],
+        ),
         body: _buildHome(),
       );
     }
@@ -2483,6 +2523,9 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         onCreate: _onScaleDecided,
         onOpenDraft: _loadDraft,
         onDeleteDraft: _deleteDraftFromHome,
+        showTutorialCard: _showTutorialCard,
+        onStartTutorial: _openTutorial,
+        onDismissTutorialCard: _dismissTutorialCard,
       );
     });
   }
