@@ -40,6 +40,15 @@ class ArtworkHomeView extends StatefulWidget {
   /// 下書きのストロークが参照する軌跡の座標（サムネイルを描くため。見つからなければ null）
   final List<Position>? Function(String trajectoryId)? pointsOf;
 
+  /// 作品の作り方のチュートリアルを勧めるカードを出すか（初めて開いたとき。#189）
+  final bool showTutorialCard;
+
+  /// カードの「試す」（チュートリアルを開く）
+  final VoidCallback? onStartTutorial;
+
+  /// カードの「閉じる」
+  final VoidCallback? onDismissTutorialCard;
+
   const ArtworkHomeView({
     super.key,
     required this.trajectories,
@@ -49,6 +58,9 @@ class ArtworkHomeView extends StatefulWidget {
     required this.onOpenDraft,
     this.onDeleteDraft,
     this.pointsOf,
+    this.showTutorialCard = false,
+    this.onStartTutorial,
+    this.onDismissTutorialCard,
   });
 
   @override
@@ -128,6 +140,8 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
       top: false,
       child: CustomScrollView(
         slivers: [
+          if (widget.showTutorialCard)
+            SliverToBoxAdapter(child: _buildTutorialCard()),
           SliverToBoxAdapter(child: _buildNewCanvasSection()),
           const SliverToBoxAdapter(child: Divider(height: 1)),
           SliverToBoxAdapter(child: _buildDraftsHeader(drafts)),
@@ -169,6 +183,60 @@ class _ArtworkHomeViewState extends State<ArtworkHomeView> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  // ─── チュートリアルを勧めるカード（#189） ───────────────
+
+  /// 「新しく作る」の上に出すカード。「試す」でも「閉じる」でも、次からは出さない
+  /// （チュートリアルは AppBar の右上からいつでも開ける）
+  Widget _buildTutorialCard() {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          _sidePadding, _sidePadding, _sidePadding, 0),
+      child: Card.filled(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.sm),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('はじめての方へ', style: textTheme.titleSmall),
+              const SizedBox(height: AppSpacing.xs),
+              // 1 行に収める（狭い画面や大きな文字では、収まるように縮める）
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '練習用の軌跡で作品の作り方を体験してみましょう',
+                  maxLines: 1,
+                  style: textTheme.bodyMedium
+                      ?.copyWith(color: colorScheme.onSurfaceVariant),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: widget.onDismissTutorialCard,
+                    child: const Text('閉じる'),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  FilledButton.tonal(
+                    onPressed: widget.onStartTutorial,
+                    child: const Text('試す'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

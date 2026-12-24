@@ -78,6 +78,9 @@ Future<void> _pumpHome(
   ValueChanged<Map<String, dynamic>>? onOpenDraft,
   ValueChanged<Map<String, dynamic>>? onDeleteDraft,
   Size screen = const Size(390, 760),
+  bool showTutorialCard = false,
+  VoidCallback? onStartTutorial,
+  VoidCallback? onDismissTutorialCard,
 }) async {
   tester.view.physicalSize = screen;
   tester.view.devicePixelRatio = 1.0;
@@ -96,6 +99,9 @@ Future<void> _pumpHome(
         onDeleteDraft: onDeleteDraft,
         pointsOf: (trajectoryId) =>
             trajectoryId.startsWith('walk-') ? _draftTrajectory : null,
+        showTutorialCard: showTutorialCard,
+        onStartTutorial: onStartTutorial,
+        onDismissTutorialCard: onDismissTutorialCard,
       ),
     ),
   ));
@@ -104,6 +110,37 @@ Future<void> _pumpHome(
 }
 
 void main() {
+  group('ArtworkHomeView チュートリアルを勧めるカード', () {
+    testWidgets('出すときは「新しく作る」の上に出し、「試す」と「閉じる」を渡す', (tester) async {
+      var started = 0;
+      var dismissed = 0;
+      await _pumpHome(
+        tester,
+        trajectories: [_eastward(1000)],
+        showTutorialCard: true,
+        onStartTutorial: () => started++,
+        onDismissTutorialCard: () => dismissed++,
+      );
+
+      expect(find.text('はじめての方へ'), findsOneWidget);
+      expect(
+          tester.getTopLeft(find.text('はじめての方へ')).dy,
+          lessThan(tester.getTopLeft(find.text('新しく作る')).dy));
+
+      await tester.tap(find.text('試す'));
+      await tester.tap(find.text('閉じる'));
+      expect(started, 1);
+      expect(dismissed, 1);
+    });
+
+    testWidgets('出さないときはカードが無い', (tester) async {
+      await _pumpHome(tester, trajectories: [_eastward(1000)]);
+
+      expect(find.text('はじめての方へ'), findsNothing);
+      expect(find.text('新しく作る'), findsOneWidget);
+    });
+  });
+
   group('ArtworkHomeView 新しく作る', () {
     testWidgets('手持ちの軌跡から推奨スケールを示し、最初から選択している', (tester) async {
       await _pumpHome(tester, trajectories: [
