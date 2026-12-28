@@ -38,15 +38,20 @@ class HealthKitWorkoutChannel {
       authorizationRequestStatus { status in
         DispatchQueue.main.async { result(status) }
       }
-    case "fetchRecentWorkouts":
+    case "fetchWorkouts":
       let args = call.arguments as? [String: Any]
-      let days = args?["days"] as? Int ?? 30
-      let limit = args?["limit"] as? Int ?? 20
+      guard let start = (args?["start"] as? NSNumber)?.doubleValue,
+            let end = (args?["end"] as? NSNumber)?.doubleValue else {
+        result(FlutterError(code: "BAD_ARGS", message: "start と end（ミリ秒）が必要です", details: nil))
+        return
+      }
+      let startDate = Date(timeIntervalSince1970: start / 1000)
+      let endDate = Date(timeIntervalSince1970: end / 1000)
       // まだ許可を尋ねていない種類があると，問い合わせが
       // 「Authorization not determined」で失敗するため，先に許可ダイアログを出す
       // （アプリの再インストールなどで，許可がリセットされている場合がある）
       ensureAuthorization { [weak self] in
-        self?.fetchRecentWorkouts(days: days, limit: limit, result: result)
+        self?.fetchWorkouts(from: startDate, to: endDate, result: result)
       }
     default:
       result(FlutterMethodNotImplemented)
@@ -111,16 +116,18 @@ class HealthKitWorkoutChannel {
     }
   }
 
-  /// 直近のワークアウトを取得し，ルートを持つものだけを返す
-  private func fetchRecentWorkouts(days: Int, limit: Int, result: @escaping FlutterResult) {
-    let startDate = Calendar.current.date(byAdding: .day, value: -days, to: Date())
-    let predicate = HKQuery.predicateForSamples(withStart: startDate, end: nil, options: [])
+  /// [startDate] 以降，[endDate] より前に始まったワークアウトを新しい順に取得し，ルートを持つものだけを返す
+  ///
+  /// 件数では区切らない（ルートの無いワークアウトも数えるため，件数で区切ると期間の中の古い方が抜ける）。
+  /// 開始日時で区切るため，期間を続けて読んでも，同じワークアウトが 2 つの期間に入らない
+  private func fetchWorkouts(from startDate: Date, to endDate: Date, result: @escaping FlutterResult) {
+    let predicate = HKQuery.predicateForSamples(withStart: startDate, end: endDate, options: .strictStartDate)
     let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: false)
 
     let query = HKSampleQuery(
       sampleType: HKObjectType.workoutType(),
       predicate: predicate,
-      limit: limit,
+      limit: HKObjectQueryNoLimit,
       sortDescriptors: [sort]
     ) { [weak self] _, samples, error in
       guard let self = self else { return }
@@ -133,6 +140,8 @@ class HealthKitWorkoutChannel {
 
       let workouts = (samples as? [HKWorkout]) ?? []
       var items = [[String: Any]?](repeating: nil, count: workouts.count)
+      // ルートと歩数の問い合わせは別々のスレッドで終わるため，items への書き込みは順番に行う
+      let lock = NSLock()
       let group = DispatchGroup()
 
       for (index, workout) in workouts.enumerated() {
@@ -143,7 +152,10 @@ class HealthKitWorkoutChannel {
             return
           }
           self.fetchSteps(for: workout) { steps in
-            items[index] = self.serialize(workout: workout, locations: locations, steps: steps)
+            let item = self.serialize(workout: workout, locations: locations, steps: steps)
+            lock.lock()
+            items[index] = item
+            lock.unlock()
             group.leave()
           }
         }

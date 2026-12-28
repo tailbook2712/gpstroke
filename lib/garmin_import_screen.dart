@@ -66,16 +66,18 @@ class _GarminImportScreenState extends State<GarminImportScreen>
   final Set<String> _selectedGarminGroupIds = {}; // 保存対象として選んだもの
   DateTime? _garminLoadedFrom; // 読み込んだ期間の始まりの日付（ここより前は「さらに前」で足す）
 
-  /// Garmin の一覧を 1 回に読む日数（同期と「さらに前」のどちらも）
-  static const int _garminWindowDays = 30;
+  /// 同期した一覧を 1 回に読む日数（Apple Watch・Garmin の、同期と「さらに前」のどちらも）
+  static const int _syncWindowDays = 30;
 
   // スマートウォッチ（HealthKit）連携
   bool _isHealthKitChecked = false; // ヘルスケアが使えるかを確かめ終えたか
   bool _isHealthKitAvailable = false;
   bool _isHealthKitConnected = false;
-  bool _isSyncing = false;
+  bool _isSyncing = false; // 同期か「さらに前」を読み込んでいる間
+  bool _isAppending = false; // 読み込んでいるのが「さらに前」か
   bool _hasSynced = false;
   List<SmartwatchWorkout> _syncedWorkouts = [];
+  DateTime? _workoutsLoadedFrom; // 読み込んだ期間の始まりの日付（ここより前は「さらに前」で足す）
   Set<String> _savedGroupIds = {};
   final Set<String> _selectedWorkoutGroupIds = {}; // 保存対象として選んだワークアウト
 
@@ -303,15 +305,51 @@ class _GarminImportScreenState extends State<GarminImportScreen>
     }
   }
 
-  /// 直近のルート付きワークアウトを同期
+  /// 同期で読む期間：今日までの 30 日（日付。両端を含む）
+  static ({DateTime from, DateTime to}) _latestWindow() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return (
+      from: today.subtract(const Duration(days: _syncWindowDays)),
+      to: today
+    );
+  }
+
+  /// 「さらに前」で読む期間：[loadedFrom] の前日までの 30 日（日付。両端を含む）
+  static ({DateTime from, DateTime to}) _windowBefore(DateTime loadedFrom) {
+    final to = loadedFrom.subtract(const Duration(days: 1));
+    return (from: to.subtract(const Duration(days: _syncWindowDays)), to: to);
+  }
+
+  /// ヘルスケアの、直近 30 日のルート付きワークアウトを取る。
+  /// 一覧は読み直し、さかのぼった分は捨てる
   Future<void> _syncWorkouts() async {
+    final window = _latestWindow();
+    await _loadWorkouts(from: window.from, to: window.to, append: false);
+  }
+
+  /// 読み込んだ期間の、さらに前の 30 日を足す
+  Future<void> _loadEarlierWorkouts() async {
+    final loadedFrom = _workoutsLoadedFrom;
+    if (loadedFrom == null) return;
+    final window = _windowBefore(loadedFrom);
+    await _loadWorkouts(from: window.from, to: window.to, append: true);
+  }
+
+  /// [from]〜[to]（日付。両端を含む）のワークアウトを取り、一覧を入れ替えるか（[append] が false）、
+  /// 後ろに足す（true）
+  Future<void> _loadWorkouts({
+    required DateTime from,
+    required DateTime to,
+    required bool append,
+  }) async {
     setState(() {
       _isSyncing = true;
+      _isAppending = append;
     });
     try {
-      final workouts = await _healthKitService.fetchRecentWorkouts(
-        userHeightCm: _userHeightCm,
-      );
+      final workouts = await _healthKitService.fetchWorkouts(
+          userHeightCm: _userHeightCm, from: from, to: to);
       final savedGroupIds = <String>{};
       for (final workout in workouts) {
         final groupId = workout.activity.generateGroupId();
@@ -321,7 +359,16 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       }
       if (!mounted) return;
       setState(() {
-        _syncedWorkouts = workouts;
+        // 期間の境目で重なったものは 1 つにまとめ、新しい順に並べる
+        final byId = {
+          if (append)
+            for (final w in _syncedWorkouts) w.activity.generateGroupId(): w,
+          for (final w in workouts) w.activity.generateGroupId(): w,
+        };
+        _syncedWorkouts = byId.values.toList()
+          ..sort(
+              (a, b) => b.activity.recordDate.compareTo(a.activity.recordDate));
+        _workoutsLoadedFrom = from;
         // Garmin のタブで分かったインポート済みも残す
         _savedGroupIds = {..._savedGroupIds, ...savedGroupIds};
         _hasSynced = true;
@@ -342,25 +389,16 @@ class _GarminImportScreenState extends State<GarminImportScreen>
   /// Garmin Connect に同期された、直近 30 日のルートのあるアクティビティを取る（#184）。
   /// 一覧は読み直し、さかのぼった分は捨てる
   Future<void> _syncGarmin() async {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    await _loadGarmin(
-      from: today.subtract(const Duration(days: _garminWindowDays)),
-      to: today,
-      append: false,
-    );
+    final window = _latestWindow();
+    await _loadGarmin(from: window.from, to: window.to, append: false);
   }
 
   /// 読み込んだ期間の、さらに前の 30 日を足す
   Future<void> _loadEarlierGarmin() async {
     final loadedFrom = _garminLoadedFrom;
     if (loadedFrom == null) return;
-    final to = loadedFrom.subtract(const Duration(days: 1));
-    await _loadGarmin(
-      from: to.subtract(const Duration(days: _garminWindowDays)),
-      to: to,
-      append: true,
-    );
+    final window = _windowBefore(loadedFrom);
+    await _loadGarmin(from: window.from, to: window.to, append: true);
   }
 
   /// [from]〜[to]（日付。両端を含む）のアクティビティを取り、一覧を入れ替えるか（[append] が false）、
@@ -886,14 +924,14 @@ class _GarminImportScreenState extends State<GarminImportScreen>
             FilledButton.tonalIcon(
               key: _healthKitButtonKey,
               onPressed: _isSyncing || _isLoading ? null : _syncWorkouts,
-              icon: _isSyncing
+              icon: _isSyncing && !_isAppending
                   ? const SizedBox(
                       height: 20,
                       width: 20,
                       child: CircularProgressIndicator.adaptive(strokeWidth: 2),
                     )
                   : const Icon(Icons.sync_rounded),
-              label: Text(_isSyncing ? '同期しています…' : 'データを同期'),
+              label: Text(_isSyncing && !_isAppending ? '同期しています…' : 'データを同期'),
               style: _wideButtonStyle,
             ),
         ],
@@ -912,6 +950,12 @@ class _GarminImportScreenState extends State<GarminImportScreen>
         buildTile: _buildSyncedWorkoutTile,
         itemName: 'ワークアウト',
       ),
+      if (_hasSynced)
+        _buildLoadEarlier(
+          loadedFrom: _workoutsLoadedFrom,
+          isAppending: _isSyncing && _isAppending,
+          onPressed: _isSyncing || _isLoading ? null : _loadEarlierWorkouts,
+        ),
       const SizedBox(height: AppSpacing.lg),
     ];
   }
@@ -997,16 +1041,24 @@ class _GarminImportScreenState extends State<GarminImportScreen>
         buildTile: _buildGarminActivityTile,
         itemName: 'アクティビティ',
       ),
-      if (_hasGarminSynced) _buildLoadEarlierGarmin(),
+      if (_hasGarminSynced)
+        _buildLoadEarlier(
+          loadedFrom: _garminLoadedFrom,
+          isAppending: _isGarminSyncing && _isGarminAppending,
+          onPressed: _isGarminSyncing || _isLoading ? null : _loadEarlierGarmin,
+        ),
       const SizedBox(height: AppSpacing.lg),
     ];
   }
 
-  /// 一覧の下：読み込んだ期間と、さらに前の 30 日を足すボタン
-  Widget _buildLoadEarlierGarmin() {
+  /// 同期した一覧（Apple Watch・Garmin）の下：読み込んだ期間と、さらに前の 30 日を足すボタン。
+  /// [isAppending] は「さらに前」を読み込んでいる間。[onPressed] が null なら押せない
+  Widget _buildLoadEarlier({
+    required DateTime? loadedFrom,
+    required bool isAppending,
+    required VoidCallback? onPressed,
+  }) {
     final theme = Theme.of(context);
-    final loadedFrom = _garminLoadedFrom;
-    final isAppending = _isGarminSyncing && _isGarminAppending;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg, AppSpacing.md, AppSpacing.lg, 0),
@@ -1020,8 +1072,7 @@ class _GarminImportScreenState extends State<GarminImportScreen>
             ),
           const SizedBox(height: AppSpacing.xs),
           TextButton.icon(
-            onPressed:
-                _isGarminSyncing || _isLoading ? null : _loadEarlierGarmin,
+            onPressed: onPressed,
             icon: isAppending
                 ? const SizedBox(
                     height: 20,

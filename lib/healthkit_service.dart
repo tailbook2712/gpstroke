@@ -85,15 +85,22 @@ class HealthKitService {
     await prefs.setBool(_connectedKey, false);
   }
 
-  /// 直近のルート付きワークアウトを取得（新しい順）
-  Future<List<SmartwatchWorkout>> fetchRecentWorkouts({
-    int days = 30,
-    int limit = 20,
+  /// [from] から [to] まで（日付で見て、両端を含む）に始まったワークアウトのうち、
+  /// ルートのあるものを新しい順に返す
+  Future<List<SmartwatchWorkout>> fetchWorkouts({
     required double userHeightCm,
+    required DateTime from,
+    required DateTime to,
   }) async {
+    final start = DateTime(from.year, from.month, from.day);
+    // [to] の翌日の 0 時（これより前に始まったものまで）
+    final end = DateTime(to.year, to.month, to.day + 1);
     final raw = await _channel.invokeListMethod<Map<dynamic, dynamic>>(
-      'fetchRecentWorkouts',
-      {'days': days, 'limit': limit},
+      'fetchWorkouts',
+      {
+        'start': start.millisecondsSinceEpoch,
+        'end': end.millisecondsSinceEpoch,
+      },
     );
     if (raw == null) return [];
 
