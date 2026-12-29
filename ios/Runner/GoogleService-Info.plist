@@ -3,9 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CLIENT_ID</key>
-	<string>36151156004-tfmj1eecuptta3v0g2e3dln6jh6b4ima.apps.googleusercontent.com</string>
+	<string>36151156004-etv39ssbnr8hv9p09jpdmhn3dfl1gfjq.apps.googleusercontent.com</string>
 	<key>REVERSED_CLIENT_ID</key>
-	<string>com.googleusercontent.apps.36151156004-tfmj1eecuptta3v0g2e3dln6jh6b4ima</string>
+	<string>com.googleusercontent.apps.36151156004-etv39ssbnr8hv9p09jpdmhn3dfl1gfjq</string>
+	<key>ANDROID_CLIENT_ID</key>
+	<string>36151156004-7tbppd33k3p76akv5nf395iohloermbv.apps.googleusercontent.com</string>
 	<key>API_KEY</key>
 	<string>AIzaSyCaU9aoYIeBDrEF5XIMsPAC2e2-sJSgQw0</string>
 	<key>GCM_SENDER_ID</key>
@@ -13,7 +15,7 @@
 	<key>PLIST_VERSION</key>
 	<string>1</string>
 	<key>BUNDLE_ID</key>
-	<string>com.example.walkPromotionAppGPSArt</string>
+	<string>jp.ac.fun.tsukalab.gpstroke</string>
 	<key>PROJECT_ID</key>
 	<string>walktrackerapp-9e00e</string>
 	<key>STORAGE_BUCKET</key>
@@ -29,6 +31,6 @@
 	<key>IS_SIGNIN_ENABLED</key>
 	<true></true>
 	<key>GOOGLE_APP_ID</key>
-	<string>1:36151156004:ios:4e01d75ef304f4794f27b1</string>
+	<string>1:36151156004:ios:e7cab1e9c682675e4f27b1</string>
 </dict>
 </plist>

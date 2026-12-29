@@ -1,24 +1,37 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flutter_background/flutter_background.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:walk_tracker_app/artwork_list_screen.dart';
-import 'package:walk_tracker_app/artwork_creation_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tutorial_coach_mark/tutorial_coach_mark.dart';
-import 'database_helper.dart';
-import 'firestore_service.dart';
+import 'artwork_store.dart';
 import 'auth_service.dart';
-import 'garmin_import_screen.dart';
-import 'route_design_canvas_screen.dart';
+import 'draft_store.dart';
+import 'legacy_data_cleanup.dart';
+import 'saved_route_list_screen.dart';
+import 'trajectory.dart';
+import 'trajectory_record_info.dart';
+import 'trajectory_store.dart';
 import 'package:pedometer/pedometer.dart';
 
+import 'theme/app_colors.dart';
+import 'theme/app_spacing.dart';
+import 'utils/display_format.dart';
+import 'utils/recording_buffer.dart';
+import 'utils/runtime_permissions.dart';
+import 'utils/step_estimation.dart';
+import 'utils/trajectory_filter.dart';
 import 'utils/utils.dart';
+import 'widgets/adaptive_dialog_action.dart';
+import 'widgets/recording_stats.dart';
+import 'widgets/sliding_segmented_control.dart';
+
+/// 画面遷移を監視する RouteObserver（MaterialApp.navigatorObservers に登録する）
+final RouteObserver<ModalRoute<void>> appRouteObserver =
+    RouteObserver<ModalRoute<void>>();
 
 // 記録モードの定義
 enum RecordingMode {
@@ -33,19 +46,36 @@ class WalkingTrackerScreen extends StatefulWidget {
   /// ルートメタデータ（距離、類似度など）
   final Map<String, dynamic>? initialRouteMetadata;
 
+  /// 下のナビゲーションバーで、記録のタブが選ばれているか
+  /// （ほかのタブを見ている間は false。記録は続け、地図に現在地を出さない）
+  final bool isActive;
+
+  /// ルート提案で「このルートで歩く」が選ばれたときのルート
+  /// （{'routePath': List<LatLng>, 'metadata': Map}。受け取ったら null に戻す）
+  final ValueNotifier<Map<String, dynamic>?>? suggestedRoute;
+
+  /// 作品の制作のタブに移る（保存したルートが無いときに、ルートを作りに行くため）
+  final VoidCallback? onOpenCreation;
+
   const WalkingTrackerScreen({
     Key? key,
     this.initialRoutePath,
     this.initialRouteMetadata,
+    this.isActive = true,
+    this.suggestedRoute,
+    this.onOpenCreation,
   }) : super(key: key);
 
   @override
   _WalkingTrackerScreenState createState() => _WalkingTrackerScreenState();
 }
 
-class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
+class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
+    with RouteAware, WidgetsBindingObserver {
   // SharedPreferences キー（バックグラウンド強制終了時の記録バックアップ用）
   static const String _positionsBufferKey = 'walking_positions_buffer';
+  // 記録中の軌跡の記録のしかた（モード・なぞるルート）の一時保存
+  static const String _recordingSessionKey = 'walking_recording_session';
 
   // 記録モード（デフォルト: フリーモード）
   RecordingMode _recordingMode = RecordingMode.freeMode;
@@ -56,34 +86,51 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
   // ignore: unused_field
   Map<String, dynamic>? _routeMetadata; // ルート情報（距離など）
 
-  // ignore: unused_field
-  Position? _currentPosition;
-  Position? _previousPosition;
-  List<Position> _positions = [];
-  // ignore: unused_field
-  bool _isMoving = false;
-  // ignore: unused_field
-  bool _isTracking = false;
+  // 記録中の軌跡（1 回の記録を 1 本の軌跡として保存する）
+  List<Position> _points = [];
+  // 記録中の軌跡の記録のしかた。記録を始めたときに決め、途中でルートを設定し直しても変えない
+  TrajectoryRecordInfo? _recordInfo;
   bool _isRecording = false;
+  bool _isStoppingRecording = false;
   double _totalDistance = 0.0; // km単位
   int _stepCount = 0;
-  int _initialStepCount = 0; // 記録開始時の初期歩数
+  int? _initialStepCount; // 記録開始時の初期歩数（最初の歩数イベントで設定）
+  // 歩数を距離と身長から推定しているか（歩数計を使えない・許可されていないとき）
+  bool _stepsEstimated = false;
+  // 記録を始めた時刻（経過時間を出すため）と、経過時間の表示を毎秒更新するタイマー
+  DateTime? _recordingStartedAt;
+  Timer? _elapsedTimer;
+  // アプリが前面にあるか（裏にある間は、経過時間の表示を更新しない）
+  bool _isAppInForeground = true;
+  double _userHeightCm = defaultUserHeightCm; // 歩数の推定に使う身長
   int _lastNotificationStepCount = 0; // 最後にロック画面通知を更新した時の歩数
+  double _lastNotificationDistance = 0.0; // 最後にロック画面通知を更新した時の距離(km)
 
-  final double speedThreshold = 0.3;
-  final double noiseThreshold = 2.0;
+  // 記録する点の選別（精度・ノイズ。速さでは捨てない）。記録中のみ生成される
+  TrajectoryPointFilter? _pointFilter;
+
+  // 地図上の現在地表示（記録画面が最前面のときのみ有効にする）
+  bool _isMapLocationEnabled = false;
+  // 記録画面の上に、別の画面が重なっていないか（RouteObserver で知る）
+  bool _isRouteVisible = true;
+
+  // 記録画面が見えているか（記録のタブが選ばれていて、上に別の画面が重なっていない）
+  bool get _isScreenVisible => _isRouteVisible && widget.isActive;
+  bool _hasLocationPermission = false;
+
+  // SharedPreferences バッファのメモリ上のコピー（毎回の読み込みを避ける）
+  final List<String> _bufferCache = [];
+  int _unflushedBufferCount = 0;
+
   static const int _stepNotificationInterval = 50; // 50歩ごとにロック画面通知を更新
+  static const double _distanceNotificationIntervalKm = 0.1; // 100mごとに通知を更新
+  static const int _bufferFlushInterval = 5; // 5点ごとにバッファを永続化
 
-  late DatabaseHelper _dbHelper;
-  List<List<Position>> trajectories = [];
-  late FirestoreService _firestoreService;
   final AuthService _authService = AuthService();
   StreamSubscription<Position>? _positionStream;
   StreamSubscription<StepCount>? _stepStream;
-  List<Map<String, dynamic>> savedArtworks = []; // スクリーンショットとキャンバス状態のリスト
 
   GoogleMapController? _mapController;
-  Set<Polyline> _polylines = {};
 
   // コーチマーク用 GlobalKey
   final GlobalKey _recordButtonKey = GlobalKey();
@@ -92,8 +139,6 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
   @override
   void initState() {
     super.initState();
-    _dbHelper = DatabaseHelper();
-    _firestoreService = FirestoreService();
 
     // 初期ルートが渡された場合はルート追従モードで開始
     if (widget.initialRoutePath != null &&
@@ -103,16 +148,10 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
       _recordingMode = RecordingMode.routeFollowMode;
     }
 
-    _initializeScreen(); // 非同期初期化処理をまとめたメソッド
-    _loadSavedArtworks();
+    WidgetsBinding.instance.addObserver(this);
+    widget.suggestedRoute?.addListener(_onSuggestedRoute);
 
-    // ポリラインを初期化
-    _polylines.add(Polyline(
-      polylineId: PolylineId("current_route"),
-      points: [],
-      color: Colors.blue,
-      width: 5,
-    ));
+    _initializeScreen(); // 非同期初期化処理をまとめたメソッド
 
     // コーチマーク表示後に位置情報の権限リクエストを行う
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -120,10 +159,82 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
     });
   }
 
-  void _initializeLocationServices() {
-    _checkPermissionAndStartTracking();
-    _initializeLocationTracking();
-    _setInitialCameraPosition();
+  @override
+  void didUpdateWidget(covariant WalkingTrackerScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.suggestedRoute != widget.suggestedRoute) {
+      oldWidget.suggestedRoute?.removeListener(_onSuggestedRoute);
+      widget.suggestedRoute?.addListener(_onSuggestedRoute);
+    }
+    // タブを切り替えたら、地図の現在地の表示を切り替える
+    // （このあと build が呼ばれるので、setState はしない）
+    if (oldWidget.isActive != widget.isActive) {
+      _isMapLocationEnabled = _hasLocationPermission && _isScreenVisible;
+    }
+  }
+
+  /// 「このルートで歩く」で選ばれたルートを受け取り、ルート追従モードにする
+  void _onSuggestedRoute() {
+    final notifier = widget.suggestedRoute;
+    final route = notifier?.value;
+    if (notifier == null || route == null || route['routePath'] == null) return;
+    notifier.value = null;
+    // 記録のタブに切り替わってから、地図をルートに合わせる
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _applySuggestedRoute(route);
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null) {
+      appRouteObserver.subscribe(this, route);
+    }
+  }
+
+  // ── 画面遷移・アプリ状態に応じた位置情報利用の切り替え ──────────
+
+  // 他の画面（作品の制作・ギャラリー等）が上に積まれた
+  @override
+  void didPushNext() {
+    _isRouteVisible = false;
+    _updateMapLocationLayer();
+  }
+
+  // 他の画面から記録画面に戻ってきた
+  @override
+  void didPopNext() {
+    _isRouteVisible = true;
+    _updateMapLocationLayer();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isAppInForeground = state == AppLifecycleState.resumed;
+    // バックグラウンドへ移る際は記録バッファを確実に永続化しておく
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _flushPositionsBuffer();
+    }
+  }
+
+  /// 地図の現在地レイヤー（青い点）は、記録画面が最前面に表示されている間だけ有効にする。
+  /// GoogleMap は下の画面に残ったままなので、明示的に切らないと
+  /// 作品の制作画面などでも位置情報を取り続けてしまう。
+  void _updateMapLocationLayer() {
+    final enabled = _hasLocationPermission && _isScreenVisible;
+    if (enabled == _isMapLocationEnabled || !mounted) return;
+    setState(() => _isMapLocationEnabled = enabled);
+  }
+
+  Future<void> _initializeLocationServices() async {
+    // 記録していない間は位置情報ストリームを開始しない（記録開始時に開始する）
+    _hasLocationPermission = await _ensureLocationPermission();
+    if (!_hasLocationPermission) return;
+    _updateMapLocationLayer();
+    await _setInitialCameraPosition();
   }
 
   Future<void> _showWalkingCoachMarkIfNeeded() async {
@@ -139,6 +250,23 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
       _initializeLocationServices();
     }
 
+    // コーチマークは画面を暗く覆い、その上に文字を出す（テーマの inverse の色の組）
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    Widget coachMarkText(String title, String body) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(title,
+                style: textTheme.titleLarge
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+            const SizedBox(height: AppSpacing.sm),
+            Text(body,
+                style: textTheme.bodyMedium
+                    ?.copyWith(color: colorScheme.onInverseSurface)),
+          ],
+        );
+
     final targets = [
       TargetFocus(
         identify: 'record_button',
@@ -150,20 +278,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
         contents: [
           TargetContent(
             align: ContentAlign.top,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Text('記録開始',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 8),
-                Text('ボタンを押して軌跡の記録を開始しよう',
-                    style: TextStyle(color: Colors.white, fontSize: 14)),
-              ],
-            ),
+            child: coachMarkText('記録を開始', 'ボタンを押して軌跡の記録を開始しよう'),
           ),
         ],
       ),
@@ -177,21 +292,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
         contents: [
           TargetContent(
             align: ContentAlign.top,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: const [
-                Text('記録モード',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold)),
-                SizedBox(height: 8),
-                Text(
-                    'フリーモードは自由に歩いて軌跡を記録、\nルートモードはルートに沿って記録します',
-                    style: TextStyle(color: Colors.white, fontSize: 14)),
-              ],
-            ),
+            child: coachMarkText('記録モード',
+                'フリーモードは自由に歩いて軌跡を記録、\nルートモードはルートに沿って記録します'),
           ),
         ],
       ),
@@ -199,7 +301,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
 
     TutorialCoachMark(
       targets: targets,
-      colorShadow: Colors.black,
+      colorShadow: colorScheme.inverseSurface,
       textSkip: 'スキップ',
       paddingFocus: 10,
       opacityShadow: 0.8,
@@ -213,487 +315,434 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
 
   // 非同期初期化処理をまとめたメソッド
   Future<void> _initializeScreen() async {
-    await _restoreDataFromFirestore(); // FirestoreからローカルDBにデータを復元
-    await _loadTrajectories(); // 復元後にローカルDBから軌跡をロード
-    await _syncUsedTrajectories(); // 使用済み軌跡情報を同期
-    await _restoreArtworksFromFirestore(); // Firestoreからアートワークを復元
+    // 軌跡をサーバーから取り込む（その端末で初めてのときはすべて、以降は増えた分だけ）。
+    // 画面では端末内のキャッシュから読むため、サーバーから読むのはここだけ（#131）
+    await TrajectoryStore.sync();
+    await TrajectoryStore.migrateLegacy(); // 以前の形式の軌跡を移す（端末ごとに 1 回）
+    // 作品・下書きは件数が少なく 1 件が小さいため、起動時にすべて読む
+    // （以前の形式のものは、読み込んだときに軌跡への参照に変換される）
+    await ArtworkStore.refresh();
+    await ArtworkStore.migrateLocalFiles(); // 端末内にだけある作品を移す（端末ごとに 1 回）
+    await DraftStore.refresh();
     await _checkUnfinishedRecording(); // バックグラウンド終了で未保存の記録がないか確認
+    // 移行が終わった以前の形式のデータを片付ける（端末ごとに 1 回）
+    await LegacyDataCleanup.run();
   }
 
-  Future<void> _syncUsedTrajectories() async {
-    await _dbHelper.syncUsedTrajectoriesFromFirestore();
-  }
-
-  /// ユーザーIDでスコープされたアートワーク・キャンバスディレクトリを返す
-  Future<(Directory, Directory)> _getUserArtworkDirectories() async {
-    final userId = _authService.userId!;
-    final base = await getApplicationDocumentsDirectory();
-    final artworksDir = Directory('${base.path}/artworks/$userId');
-    final canvasDir = Directory('${base.path}/canvas_states/$userId');
-    return (artworksDir, canvasDir);
-  }
-
-  // Firestoreから保存されたアートワークを復元
-  Future<void> _restoreArtworksFromFirestore() async {
-    try {
-      final artworks = await _firestoreService.getAllArtworks();
-      if (artworks.isEmpty) {
-        print('復元可能なアートワークが見つかりませんでした');
-        return;
-      }
-
-      final (artworksDirectory, canvasDirectory) =
-          await _getUserArtworkDirectories();
-
-      if (!(await artworksDirectory.exists())) {
-        await artworksDirectory.create(recursive: true);
-      }
-      if (!(await canvasDirectory.exists())) {
-        await canvasDirectory.create(recursive: true);
-      }
-
-      int restoredCount = 0;
-      for (var artwork in artworks) {
-        try {
-          final artworkId = artwork['artworkId'] ?? '';
-          if (artworkId.isEmpty) {
-            print('アートワークIDが見つかりません。スキップします。');
-            continue;
-          }
-
-          final canvasState = artwork['canvasState'];
-          if (canvasState == null) {
-            print('キャンバス状態が見つかりません。スキップします: $artworkId');
-            continue;
-          }
-
-          // 画像データをBase64からデコード
-          if (artwork['imageData'] == null) {
-            print('画像データが見つかりません。スキップします: $artworkId');
-            continue;
-          }
-
-          Uint8List imageData = base64Decode(artwork['imageData']);
-
-          // ファイルに保存
-          File imgFile = File('${artworksDirectory.path}/$artworkId.png');
-
-          // タイムスタンプの取得（エラーハンドリングを追加）
-          String timestamp = '';
-          try {
-            if (artworkId.contains('_')) {
-              timestamp = artworkId.split('_').last;
-            } else {
-              // タイムスタンプを生成
-              timestamp = DateTime.now().millisecondsSinceEpoch.toString();
-            }
-          } catch (e) {
-            // タイムスタンプの取得に失敗した場合は現在時刻を使用
-            print('タイムスタンプの取得に失敗しました: $e');
-            timestamp = DateTime.now().millisecondsSinceEpoch.toString();
-          }
-
-          File canvasFile =
-              File('${canvasDirectory.path}/canvas_$timestamp.json');
-
-          // すでに存在する場合はスキップ
-          if (await imgFile.exists() && await canvasFile.exists()) {
-            print('アートワークはすでに存在します: $artworkId');
-            continue;
-          }
-
-          // ファイルに書き込み
-          await imgFile.writeAsBytes(imageData);
-          await canvasFile.writeAsString(jsonEncode(canvasState));
-
-          print('アートワークを復元しました: $artworkId');
-          restoredCount++;
-        } catch (e) {
-          print('アートワークの復元中にエラー: $e');
-        }
-      }
-
-      print('Firestoreからアートワークを復元しました: $restoredCount件');
-
-      // アートワークのリストを更新
-      await _loadSavedArtworks();
-    } catch (e) {
-      print('Firestoreからのアートワーク復元エラー: $e');
+  /// 位置情報の許可を確認し、必要ならリクエストする。許可されていれば true。
+  Future<bool> _ensureLocationPermission() async {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      print("位置情報サービスが無効です。");
+      return false;
     }
-  }
-
-  // 保存された作品をロード
-  Future<void> _loadSavedArtworks() async {
-    final (artworksDirectory, canvasDirectory) =
-        await _getUserArtworkDirectories();
-
-    // 両ディレクトリが存在しない場合は空リストのまま返す
-    if (!await artworksDirectory.exists() || !await canvasDirectory.exists()) {
-      savedArtworks = [];
-      return;
-    }
-
-    // スクリーンショットとキャンバス状態を対応付けてロード
-    final artworkFiles = artworksDirectory.listSync().whereType<File>();
-    final canvasFiles = canvasDirectory.listSync().whereType<File>();
-
-    savedArtworks = artworkFiles
-        .map((artworkFile) {
-          // 対応するキャンバス状態ファイルを取得
-          final timestamp = artworkFile.path.split('_').last.split('.').first;
-          final canvasFile = canvasFiles.firstWhere(
-            (file) => file.path.contains(timestamp),
-            orElse: () => File(''), // 見つからなければ空ファイル（スキップ）
-          );
-
-          if (canvasFile.existsSync()) {
-            return {
-              'imageFile': artworkFile,
-              'canvasFile': canvasFile,
-            };
-          }
-          return null; // キャンバスファイルがない場合スキップ
-        })
-        .whereType<Map<String, dynamic>>()
-        .toList();
-  }
-
-  // 位置情報の許可を確認してトラッキングを開始
-  Future<void> _checkPermissionAndStartTracking() async {
-    LocationPermission permission;
-    permission = await Geolocator.checkPermission();
+    LocationPermission permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
       if (permission == LocationPermission.denied) {
         print("位置情報の許可が拒否されました。");
-        return;
+        return false;
       }
     }
     if (permission == LocationPermission.deniedForever) {
       print("位置情報の許可が永久に拒否されています。設定から変更してください。");
-      return;
+      return false;
     }
-    _startTracking();
+    return true;
   }
 
-  // 位置情報のトラッキングを開始
-  void _startTracking() {
-    setState(() {
-      _isTracking = true;
-    });
-    // flutter_background は Android 専用（iOS は OS が背面位置情報更新を
-    // ネイティブに処理するため、常駐通知の仕組みは不要）
-    if (Platform.isAndroid) {
-      FlutterBackground.enableBackgroundExecution();
+  /// 記録用の位置情報設定。
+  /// - distanceFilter 10m: 10m 移動するまでコールバックを発火しない
+  /// - iOS: high = kCLLocationAccuracyNearestTenMeters（Best より省電力）、
+  ///   fitness で歩行向けの測位にする。バックグラウンド更新はこのストリーム
+  ///   （＝記録中）の間だけ有効になる
+  /// - Android: 測位間隔を 5 秒にして GPS の稼働頻度を抑える
+  LocationSettings _recordingLocationSettings() {
+    if (Platform.isIOS) {
+      return AppleSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 10,
+        activityType: ActivityType.fitness,
+        pauseLocationUpdatesAutomatically: false,
+        allowBackgroundLocationUpdates: true,
+        showBackgroundLocationIndicator: true,
+      );
     }
+    return AndroidSettings(
+      accuracy: LocationAccuracy.high,
+      distanceFilter: 10,
+      intervalDuration: const Duration(seconds: 5),
+    );
   }
 
   // 位置情報の記録を開始
-  void _startRecording() async {
+  Future<void> _startRecording() async {
+    if (_isRecording) return;
+
+    if (!_hasLocationPermission) {
+      _hasLocationPermission = await _ensureLocationPermission();
+      _updateMapLocationLayer();
+    }
+    if (!_hasLocationPermission) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('位置情報の利用が許可されていないため、記録できません。設定アプリで許可してください。')),
+      );
+      return;
+    }
+
+    // 歩数を数える許可（Android: 身体活動、iOS: モーションとフィットネス）と、Android の通知の
+    // 許可を求める（Android ではどちらも Manifest に書くだけでは有効にならない）。
+    // 歩数を数えられないときは知らせたうえで、歩数を距離と身長から推定して記録する
+    final runtimePermissions = await RuntimePermissions.request([
+      RuntimePermissions.activityRecognition,
+      RuntimePermissions.notification,
+    ]);
+    final canCountSteps =
+        runtimePermissions[RuntimePermissions.activityRecognition] ?? false;
+    if (!canCountSteps && !await _confirmRecordingWithoutStepCounter()) {
+      return;
+    }
+    _userHeightCm = await loadUserHeightCm();
+
     // 前回の未保存バッファをクリアしてから開始
     await _clearPositionsBuffer();
+    // 記録のしかたも一時保存しておき、記録の途中でアプリが終了しても、
+    // 復元した軌跡に同じモードとなぞったルートの ID を付ける
+    final recordInfo = TrajectoryRecordInfo.recording(
+      followsRoute: _recordingMode == RecordingMode.routeFollowMode &&
+          (_suggestedRoutePath?.isNotEmpty ?? false),
+      routeMetadata: _routeMetadata,
+    );
+    await _saveRecordingSession(recordInfo);
 
     if (!mounted) return;
     setState(() {
       _isRecording = true;
       _totalDistance = 0.0;
       _stepCount = 0;
-      _initialStepCount = 0;
+      _initialStepCount = null;
+      _stepsEstimated = !canCountSteps;
       _lastNotificationStepCount = 0;
-      _positions.clear();
+      _lastNotificationDistance = 0.0;
+      _points = [];
+      _recordingStartedAt = DateTime.now();
+    });
+    _recordInfo = recordInfo;
+    _pointFilter = TrajectoryPointFilter();
+    // 経過時間の表示は、画面が見えている間だけ毎秒更新する
+    _elapsedTimer?.cancel();
+    _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _isScreenVisible && _isAppInForeground) setState(() {});
     });
 
-    // 記録開始時にロック画面通知を「記録中」に切り替える
-    _updateLockScreenNotification();
-
-    // 歩数のstreamを監視
-    _stepStream = Pedometer.stepCountStream.listen((StepCount event) {
-      if (!mounted) return;
-      if (_isRecording) {
-        setState(() {
-          if (_initialStepCount == 0) {
-            _initialStepCount = event.steps; // 記録開始時の歩数を保存
-          }
-          _stepCount = event.steps - _initialStepCount; // 初期歩数を差し引いて0からカウント
-        });
-        // 50歩ごとにロック画面通知の歩数を更新
-        if (_stepCount - _lastNotificationStepCount >= _stepNotificationInterval) {
-          _lastNotificationStepCount = _stepCount;
-          _updateLockScreenNotification();
-        }
-      }
-    });
-
-    // 位置情報の取得自体は _initializeLocationTracking で継続的に行われている
-    // (Geolocator.getPositionStream 経由、フォアグラウンド・バックグラウンド共通)
-  }
-
-  // 位置情報の記録を停止
-  Future<void> _stopRecording() async {
-    setState(() {
-      _isRecording = false;
-      _initialStepCount = 0;
-    });
-
-    _stepStream?.cancel();
-
-    // メモリバッファが空の場合、SharedPreferencesから復元を試みる
-    // （バックグラウンドでアプリが一時停止された際の対策）
-    if (_positions.isEmpty) {
-      _positions = await _loadPositionsFromBuffer();
-      debugPrint('SharedPreferencesから${_positions.length}件の位置情報を復元しました');
-    }
-
-    if (_positions.isEmpty) {
-      await _clearPositionsBuffer();
-      return;
-    }
-
-    final positionData = _positions.map((position) {
-      return {
-        'latitude': position.latitude,
-        'longitude': position.longitude,
-        'timestamp': position.timestamp.toIso8601String(),
-      };
-    }).toList();
-
-    // generateGroupId を使って groupId を生成
-    String groupId = generateGroupId(_positions);
-
-    // positions[0]のtimestampをdateとして使用
-    final currentDate = _positions[0].timestamp.toIso8601String();
-
-    // 記録モードの情報をメタデータとして保存
-    Map<String, dynamic> metadata = {
-      'recordingMode': _recordingMode.toString(),
-    };
-
-    // ルート追従モードの場合、ルート情報も保存
-    if (_recordingMode == RecordingMode.routeFollowMode &&
-        _routeMetadata != null) {
-      metadata['routeMetadata'] = _routeMetadata;
-      metadata['suggestedRouteDistance'] = _routeMetadata?['distance'];
-    }
-
-    await _dbHelper.insertWalkingData(
-      groupId: groupId,
-      date: currentDate,
-      steps: _stepCount,
-      distance: _totalDistance,
-      positions: positionData,
-    );
-
-    // Firestore に保存
-    await _firestoreService.saveWalkingData(
-      groupId: groupId,
-      steps: _stepCount,
-      distance: _totalDistance,
-      positions: positionData,
-    );
-
-    print("保存した groupId: $groupId");
-
-    _positions.clear();
-    await _clearPositionsBuffer(); // バッファをクリア
-
-    // 記録終了後、ロック画面通知を待機状態に戻す（Android のみ）
+    // Android: 記録中のみフォアグラウンドサービス（ロック画面通知）を起動する
     if (Platform.isAndroid) {
-      await FlutterBackground.initialize(
-        androidConfig: const FlutterBackgroundAndroidConfig(
-          notificationTitle: 'GPStroke',
-          notificationText: '待機中',
-          notificationImportance: AndroidNotificationImportance.normal,
-        ),
-      );
-      await FlutterBackground.enableBackgroundExecution();
-    }
-  }
-
-  // ── ロック画面通知の更新 ────────────────────────────────────
-
-  /// 記録中の歩数・距離をロック画面通知（Android: フォアグラウンドサービス通知）に反映する。
-  /// 距離更新（10m移動ごと）と歩数更新（50歩ごと）の両タイミングで呼ばれる。
-  /// iOS はシステムが背面位置情報更新を管理するため常駐通知の概念がなく、対象外。
-  void _updateLockScreenNotification() {
-    if (_isRecording && Platform.isAndroid) {
-      FlutterBackground.initialize(
-        androidConfig: FlutterBackgroundAndroidConfig(
-          notificationTitle: '🚶 GPStroke 記録中',
-          notificationText:
-              '歩数: $_stepCount 歩  |  距離: ${_totalDistance.toStringAsFixed(2)} km',
-          notificationImportance: AndroidNotificationImportance.normal,
-        ),
-      ).then((_) => FlutterBackground.enableBackgroundExecution());
-    }
-  }
-
-  // 位置情報トラッキングの初期化
-  Future<void> _initializeLocationTracking() async {
-    // flutter_background は Android 専用。iOS は Info.plist の
-    // UIBackgroundModes(location) + AppleSettings.allowBackgroundLocationUpdates
-    // により OS がネイティブに背面位置情報更新を継続してくれる。
-    if (Platform.isAndroid) {
-      await FlutterBackground.initialize(
-        androidConfig: const FlutterBackgroundAndroidConfig(
-          notificationTitle: 'GPStroke',
-          notificationText: '待機中',
-          notificationImportance: AndroidNotificationImportance.normal,
-        ),
-      );
+      await _showRecordingNotification();
     }
 
-    // distanceFilter: 10m ごとにコールバックを発火（バッテリー節約の核心）
-    final LocationSettings locationSettings = Platform.isIOS
-        ? AppleSettings(
-            accuracy: LocationAccuracy.high,
-            distanceFilter: 10,
-            activityType: ActivityType.fitness,
-            pauseLocationUpdatesAutomatically: false,
-            showBackgroundLocationIndicator: true,
-          )
-        : AndroidSettings(
-            accuracy: LocationAccuracy.high,
-            distanceFilter: 10,
-          );
-
+    // 位置情報ストリームは記録中のみ購読する（記録していない間は GPS を使わない）
+    await _positionStream?.cancel();
     _positionStream = Geolocator.getPositionStream(
-      locationSettings: locationSettings,
+      locationSettings: _recordingLocationSettings(),
     ).listen(
-      _checkIfUserIsMoving,
+      _onPositionUpdate,
       onError: (Object error) {
         print("[onLocation] ERROR: $error");
       },
     );
+
+    // 歩数のstreamを監視（権限が無いと Android ではイベントが一切届かないため購読しない）
+    await _stepStream?.cancel();
+    _stepStream = null;
+    if (!canCountSteps) return;
+    _stepStream = Pedometer.stepCountStream.listen(
+      (StepCount event) {
+        if (!mounted || !_isRecording || _stepsEstimated) return;
+        setState(() {
+          // Android の歩数は端末起動時からの累計（再起動直後は 0 もあり得る）なので
+          // 0 を「未設定」の目印にせず、null で判定する
+          final initial = _initialStepCount ??= event.steps; // 記録開始時の歩数を保存
+          _stepCount = event.steps - initial; // 初期歩数を差し引いて0からカウント
+        });
+        // 50歩ごとにロック画面通知の歩数を更新
+        if (_stepCount - _lastNotificationStepCount >=
+            _stepNotificationInterval) {
+          _lastNotificationStepCount = _stepCount;
+          _updateLockScreenNotification();
+        }
+      },
+      onError: (Object error) {
+        // 歩数センサーを持たない端末など。まだ 1 歩も数えていなければ、
+        // この記録の歩数は距離と身長から推定する
+        debugPrint('[pedometer] ERROR: $error');
+        if (!mounted || !_isRecording || _initialStepCount != null) return;
+        _stepStream?.cancel();
+        _stepStream = null;
+        setState(() {
+          _stepsEstimated = true;
+          _stepCount = estimateSteps(_totalDistance * 1000, _userHeightCm);
+        });
+      },
+    );
   }
 
-  // ユーザーが移動しているかどうかをチェック
-  // BackgroundGeolocation の onLocation コールバックから呼ばれる（単一の位置情報ソース）
-  Future<void> _checkIfUserIsMoving(Position newPosition) async {
-    if (!mounted) return;
-    if (_previousPosition != null) {
-      final double distance = Geolocator.distanceBetween(
-        _previousPosition!.latitude,
-        _previousPosition!.longitude,
-        newPosition.latitude,
-        newPosition.longitude,
-      );
-
-      // distanceFilter:10m で大半のノイズは除去済みだが念のため残す
-      if (_isNoise(distance)) {
-        return;
-      }
-
-      // 記録中の場合、距離を累積し位置を保存
-      if (_isRecording) {
-        // 移動距離をkm単位で累積
-        final double distanceKm = distance / 1000.0;
-
-        setState(() {
-          _totalDistance += distanceKm;
-          _positions.add(newPosition);
-          _polylines = {
-            Polyline(
-              polylineId: const PolylineId("current_route"),
-              points: _positions
-                  .map((pos) => LatLng(pos.latitude, pos.longitude))
-                  .toList(),
-              color: Colors.blue,
-              width: 5,
-            ),
-          };
-        });
-
-        // バックグラウンド強制終了に備えて SharedPreferences にもバックアップ
-        await _savePositionToBuffer(newPosition);
-
-        // 距離が更新されたのでロック画面通知を更新（10m移動ごと）
-        _updateLockScreenNotification();
-
-        // 記録中は現在地を地図の中央に固定
-        _mapController?.animateCamera(
-          CameraUpdate.newLatLng(
-            LatLng(newPosition.latitude, newPosition.longitude),
+  /// 歩数を数えられないとき、知らせてから記録するかを選んでもらう。
+  /// 「このまま記録」なら true（歩数は距離と身長から推定する）。「設定を開く」なら
+  /// 設定アプリを開き、記録は始めない（許可してから記録し直してもらう）
+  Future<bool> _confirmRecordingWithoutStepCounter() async {
+    if (!mounted) return false;
+    final permissionName =
+        Platform.isIOS ? '「モーションとフィットネス」' : '「身体活動」';
+    final choice = await showAdaptiveDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog.adaptive(
+        title: const Text('歩数を数えずに記録しますか？'),
+        content: Text(
+          '歩数を数えるための$permissionNameが許可されていません。'
+          '設定アプリで許可すると、歩数計で数えた歩数を記録できます。\n'
+          'このまま記録すると、歩数は距離と身長から推定します'
+          '（身長はインポート画面で変えられます）。',
+        ),
+        actions: [
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '設定を開く',
+            onPressed: () => Navigator.pop(dialogContext, 'settings'),
           ),
-        );
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: 'このまま記録',
+            isDefault: true,
+            onPressed: () => Navigator.pop(dialogContext, 'record'),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'settings') {
+      await Geolocator.openAppSettings();
+      return false;
+    }
+    return choice == 'record';
+  }
+
+  /// 画面と通知に出す歩数の名前（推定しているときは推定と分かるようにする）
+  String get _stepsLabel => _stepsEstimated ? '推定歩数' : '歩数';
+
+  /// 位置情報・歩数・バックグラウンド実行をすべて停止する
+  Future<void> _stopLocationAndSensors() async {
+    _elapsedTimer?.cancel();
+    _elapsedTimer = null;
+    await _positionStream?.cancel();
+    _positionStream = null;
+    await _stepStream?.cancel();
+    _stepStream = null;
+    _pointFilter = null;
+    if (Platform.isAndroid && FlutterBackground.isBackgroundExecutionEnabled) {
+      await FlutterBackground.disableBackgroundExecution();
+    }
+  }
+
+  // 位置情報の記録を停止
+  Future<void> _stopRecording() async {
+    if (!_isRecording || _isStoppingRecording) return;
+    _isStoppingRecording = true;
+    try {
+      // 先に GPS・歩数計・常駐通知を止める（保存処理の間も測位し続けないように）
+      await _stopLocationAndSensors();
+
+      // 歩数計で数えた歩数（推定しているときは保存のときに推定する）
+      final int? measuredSteps = _stepsEstimated ? null : _stepCount;
+      var points = _points;
+      final recordInfo = _recordInfo ?? await _loadRecordingSession();
+
+      if (mounted) {
+        setState(() {
+          _isRecording = false;
+          _initialStepCount = null;
+        });
       }
 
-      if (newPosition.speed > speedThreshold) {
-        setState(() {
-          _isMoving = true;
-          _currentPosition = newPosition;
-        });
-      } else {
-        setState(() {
-          _isMoving = false;
-        });
+      // メモリ上の記録が空の場合、SharedPreferencesから復元を試みる
+      // （バックグラウンドでアプリが一時停止された際の対策）
+      if (points.isEmpty) {
+        points = await _loadPointsFromBuffer();
+        debugPrint('SharedPreferencesから${points.length}点の位置情報を復元しました');
       }
-    } else {
-      setState(() {
-        _currentPosition = newPosition;
-      });
+
+      await _saveRecording(points,
+          measuredSteps: measuredSteps, recordInfo: recordInfo);
+
+      _recordInfo = null;
+      if (mounted) {
+        setState(() => _points = []);
+      }
+      await _clearPositionsBuffer(); // バッファをクリア
+    } finally {
+      _isStoppingRecording = false;
+    }
+  }
+
+  /// 1 回の記録を 1 本の軌跡として保存する。2 点未満は軌跡にならないため保存しない。
+  ///
+  /// [measuredSteps] が null のとき（歩数計を使えなかった・歩数が残っていない）は、
+  /// 距離と身長から推定し、推定の印を付けて保存する。
+  /// [recordInfo]（モード・なぞったルート）は軌跡と並べて保存する
+  Future<void> _saveRecording(List<Position> points,
+      {int? measuredSteps, TrajectoryRecordInfo? recordInfo}) async {
+    if (points.length < 2) return;
+
+    final distanceKm = trajectoryLengthKm(points);
+    final steps = measuredSteps ??
+        estimateSteps(distanceKm * 1000, await loadUserHeightCm());
+    // 軌跡の ID は座標から作る（同じ記録を保存し直しても同じ ID になり、重複しない）
+    await TrajectoryStore.add(
+      Trajectory(
+        id: generateGroupId(points),
+        source: TrajectorySource.gps,
+        points: points,
+        distanceKm: distanceKm,
+        steps: steps,
+        stepsEstimated: measuredSteps == null,
+      ),
+      recordInfo: recordInfo,
+    );
+  }
+
+  // ── ロック画面通知の更新 ────────────────────────────────────
+
+  Future<void> _showRecordingNotification() async {
+    final ok = await FlutterBackground.initialize(
+      androidConfig: FlutterBackgroundAndroidConfig(
+        notificationTitle: '🚶 GPStroke 記録中',
+        notificationText:
+            '$_stepsLabel: $_stepCount 歩  |  距離: ${_totalDistance.toStringAsFixed(2)} km',
+        notificationImportance: AndroidNotificationImportance.normal,
+      ),
+    );
+    if (ok && _isRecording) {
+      await FlutterBackground.enableBackgroundExecution();
+    }
+  }
+
+  /// 記録中の歩数・距離をロック画面通知（Android: フォアグラウンドサービス通知）に反映する。
+  /// 距離更新（100m移動ごと）・歩数更新（50歩ごと）のときに呼ばれる。
+  /// iOS はシステムが背面位置情報更新を管理するため常駐通知の概念がなく、対象外。
+  void _updateLockScreenNotification() {
+    if (_isRecording && Platform.isAndroid) {
+      _showRecordingNotification();
+    }
+  }
+
+  /// 記録中の位置情報更新
+  Future<void> _onPositionUpdate(Position newPosition) async {
+    final filter = _pointFilter;
+    if (!mounted || !_isRecording || filter == null) return;
+
+    final point = filter.add(newPosition);
+    if (point == null) return;
+
+    setState(() {
+      _points.add(point.position);
+      // 移動距離をkm単位で累積
+      _totalDistance += point.distanceMeters / 1000.0;
+      if (_stepsEstimated) {
+        _stepCount = estimateSteps(_totalDistance * 1000, _userHeightCm);
+      }
+    });
+
+    // バックグラウンド強制終了に備えて SharedPreferences にもバックアップ
+    _appendPositionToBuffer(point.position);
+
+    // 通知の更新は 100m ごと（毎回更新するとサービスの再設定が頻発する）
+    if (_totalDistance - _lastNotificationDistance >=
+        _distanceNotificationIntervalKm) {
+      _lastNotificationDistance = _totalDistance;
+      _updateLockScreenNotification();
     }
 
-    _previousPosition = newPosition;
-  }
-
-  bool _isNoise(double distance) {
-    return distance < noiseThreshold;
+    // 記録画面が表示されている間は現在地を地図の中央に固定
+    if (_isScreenVisible) {
+      final last = point.position;
+      _mapController?.animateCamera(
+        CameraUpdate.newLatLng(LatLng(last.latitude, last.longitude)),
+      );
+    }
   }
 
   // ── SharedPreferences バッファ操作 ──────────────────────────
 
-  /// 位置情報を SharedPreferences バッファに保存
-  /// バックグラウンド中にアプリが強制終了された場合の記録復元に使用
-  Future<void> _savePositionToBuffer(Position position) async {
+  /// 位置情報を SharedPreferences バッファに追加する
+  /// バックグラウンド中にアプリが強制終了された場合の記録復元に使用。
+  /// 全件の書き込みを毎回行うと記録が長くなるほど重くなるため、
+  /// 一定件数ごと＋アプリがバックグラウンドに移る時にまとめて書き込む。
+  void _appendPositionToBuffer(Position position) {
+    _bufferCache.add(encodeBufferedPosition(position));
+    _unflushedBufferCount++;
+    if (_unflushedBufferCount >= _bufferFlushInterval) {
+      _flushPositionsBuffer();
+    }
+  }
+
+  Future<void> _flushPositionsBuffer() async {
+    if (_unflushedBufferCount == 0) return;
+    _unflushedBufferCount = 0;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final buffer = prefs.getStringList(_positionsBufferKey) ?? [];
-      buffer.add(jsonEncode({
-        'latitude': position.latitude,
-        'longitude': position.longitude,
-        'timestamp': position.timestamp.toIso8601String(),
-      }));
-      await prefs.setStringList(_positionsBufferKey, buffer);
+      await prefs.setStringList(
+          _positionsBufferKey, List<String>.of(_bufferCache));
     } catch (e) {
       print('位置情報バッファの保存に失敗: $e');
     }
   }
 
-  /// SharedPreferences バッファをクリア
+  /// SharedPreferences バッファと、一時保存した記録のしかたをクリア
   Future<void> _clearPositionsBuffer() async {
+    _bufferCache.clear();
+    _unflushedBufferCount = 0;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_positionsBufferKey);
+      await prefs.remove(_recordingSessionKey);
     } catch (e) {
       print('位置情報バッファのクリアに失敗: $e');
     }
   }
 
-  /// SharedPreferences バッファから位置情報を復元
-  Future<List<Position>> _loadPositionsFromBuffer() async {
+  /// SharedPreferences バッファから位置情報を復元（1 回の記録を 1 本の軌跡にする）
+  Future<List<Position>> _loadPointsFromBuffer() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final buffer = prefs.getStringList(_positionsBufferKey) ?? [];
-      if (buffer.isEmpty) return [];
-
-      return buffer.map((raw) {
-        final pos = jsonDecode(raw) as Map<String, dynamic>;
-        return Position(
-          latitude: (pos['latitude'] as num).toDouble(),
-          longitude: (pos['longitude'] as num).toDouble(),
-          timestamp: DateTime.tryParse(pos['timestamp'] as String) ?? DateTime.now(),
-          accuracy: 0.0,
-          altitude: 0.0,
-          altitudeAccuracy: 0.0,
-          heading: 0.0,
-          headingAccuracy: 0.0,
-          speed: 0.0,
-          speedAccuracy: 0.0,
-        );
-      }).toList();
+      return decodeBufferedPositions(
+          prefs.getStringList(_positionsBufferKey) ?? []);
     } catch (e) {
       print('位置情報バッファの読み込みに失敗: $e');
       return [];
+    }
+  }
+
+  /// 記録のしかたを SharedPreferences に一時保存する
+  Future<void> _saveRecordingSession(TrajectoryRecordInfo recordInfo) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          _recordingSessionKey, jsonEncode(recordInfo.toMap()));
+    } catch (e) {
+      debugPrint('記録のしかたの一時保存に失敗: $e');
+    }
+  }
+
+  /// 一時保存した記録のしかた。無い（以前の版で記録を始めた）・読めないときは null
+  Future<TrajectoryRecordInfo?> _loadRecordingSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_recordingSessionKey);
+      if (raw == null) return null;
+      return TrajectoryRecordInfo.fromMap(
+          jsonDecode(raw) as Map<String, dynamic>);
+    } catch (e) {
+      debugPrint('記録のしかたの読み込みに失敗: $e');
+      return null;
     }
   }
 
@@ -702,230 +751,133 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
     final prefs = await SharedPreferences.getInstance();
     final buffer = prefs.getStringList(_positionsBufferKey) ?? [];
     if (buffer.isEmpty) return;
-    if (!mounted) return;
+    if (!mounted || _isRecording) return;
 
-    final shouldRecover = await showDialog<bool>(
+    final shouldRecover = await showAdaptiveDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('未保存の記録があります'),
+      builder: (dialogContext) => AlertDialog.adaptive(
+        title: const Text('前回の記録を復元しますか？'),
         content: Text(
-          '前回の記録中にアプリが終了した可能性があります。\n'
-          '記録を復元して保存しますか？（${buffer.length} ポイント）',
+          '前回の記録中に、アプリが終了した可能性があります（${buffer.length} ポイント）。\n'
+          '復元すると、軌跡として保存します。',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('破棄'),
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '破棄',
+            isDestructive: true,
+            onPressed: () => Navigator.pop(dialogContext, false),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('復元して保存'),
+          adaptiveDialogAction(
+            context: dialogContext,
+            label: '復元して保存',
+            isDefault: true,
+            onPressed: () => Navigator.pop(dialogContext, true),
           ),
         ],
       ),
     );
 
     if (shouldRecover == true) {
-      final positions = await _loadPositionsFromBuffer();
-      if (positions.isNotEmpty) {
-        // 距離を再計算（km）
-        double totalDist = 0.0;
-        for (int i = 1; i < positions.length; i++) {
-          totalDist += Geolocator.distanceBetween(
-                positions[i - 1].latitude,
-                positions[i - 1].longitude,
-                positions[i].latitude,
-                positions[i].longitude,
-              ) /
-              1000.0;
-        }
-
-        final positionData = positions
-            .map((p) => {
-                  'latitude': p.latitude,
-                  'longitude': p.longitude,
-                  'timestamp': p.timestamp.toIso8601String(),
-                })
-            .toList();
-
-        final groupId = generateGroupId(positions);
-        final currentDate = positions.first.timestamp.toIso8601String();
-
-        await _dbHelper.insertWalkingData(
-          groupId: groupId,
-          date: currentDate,
-          steps: 0, // バックグラウンド終了時は歩数不明
-          distance: totalDist,
-          positions: positionData,
-        );
-        await _firestoreService.saveWalkingData(
-          groupId: groupId,
-          steps: 0,
-          distance: totalDist,
-          positions: positionData,
-        );
-
-        debugPrint('未保存の記録を復元・保存しました: $groupId');
-        await _loadTrajectories();
-      }
+      final points = await _loadPointsFromBuffer();
+      // バックグラウンドで終了したときは歩数が残っていないため、距離と身長から推定する
+      await _saveRecording(points, recordInfo: await _loadRecordingSession());
+      debugPrint('未保存の記録を復元・保存しました: ${points.length}点');
     }
 
     await _clearPositionsBuffer();
   }
 
-  // Firestoreからデータを復元
-  Future<void> _restoreDataFromFirestore() async {
-    try {
-      List<Map<String, dynamic>> allWalkingData =
-          await _firestoreService.getAllWalkingData();
-      for (var data in allWalkingData) {
-        // 各フィールドを取得
-        String groupId = data['groupId'] ?? 0;
-        String date = data['timestamp'] ?? DateTime.now().toIso8601String();
-        int steps = data['steps'] ?? 0;
-        double distance = data['distance'] ?? 0.0;
+  // 保存したルートの一覧から歩くルートを選択
+  Future<void> _navigateToSavedRouteList() async {
+    final result = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => const SavedRouteListScreen(),
+      ),
+    );
 
-        // positionsがリスト型かを確認
-        if (data['positions'] is List) {
-          List<Map<String, dynamic>> positions =
-              List<Map<String, dynamic>>.from(data['positions']);
+    if (!mounted) return;
 
-          // データをローカルデータベースに保存
-          await _dbHelper.insertWalkingData(
-            groupId: groupId,
-            date: date,
-            steps: steps,
-            distance: distance,
-            positions: positions,
-          );
-        } else {
-          print("予期しないpositionsの形式: ${data['positions']}");
-        }
-      }
-      print("Firestoreからローカルデータベースにデータを復元しました");
-    } catch (e) {
-      print("データの復元に失敗しました: $e");
+    if (result is Map<String, dynamic> && result['routePath'] != null) {
+      _applySuggestedRoute(result);
+      return;
     }
-  }
-
-  // ローカルデータベースから軌跡を読み込む
-  Future<void> _loadTrajectories() async {
-    try {
-      List<Map<String, dynamic>> walkingData =
-          await _dbHelper.getAllWalkingData();
-      List<List<Position>> loadedTrajectories = [];
-
-      for (var data in walkingData) {
-        // positions フィールドを JSON デコード
-        List<dynamic> positionsData = jsonDecode(data['positions']);
-
-        // Position オブジェクトに変換
-        List<Position> positions = positionsData.map((pos) {
-          return Position(
-            latitude: pos['latitude'],
-            longitude: pos['longitude'],
-            timestamp: DateTime.tryParse(pos['timestamp']) ?? DateTime.now(),
-            accuracy: 0.0,
-            altitude: 0.0,
-            altitudeAccuracy: 0.0,
-            heading: 0.0,
-            headingAccuracy: 0.0,
-            speed: 0.0,
-            speedAccuracy: 0.0,
-          );
-        }).toList();
-
-        loadedTrajectories.add(positions);
-      }
-
-      if (!mounted) return;
+    if (_suggestedRoutePath == null || _suggestedRoutePath!.isEmpty) {
+      // ルート未設定のまま戻った場合はフリーモードに戻す
       setState(() {
-        trajectories = loadedTrajectories;
+        _recordingMode = RecordingMode.freeMode;
       });
-    } catch (e) {
-      print("軌跡の読み込みエラー: $e");
+    }
+    // 保存したルートが無く、作品の制作でルートを作ることにした
+    if (result == SavedRouteListScreen.openCreationResult) {
+      widget.onOpenCreation?.call();
     }
   }
 
-  // アートワーク作成画面に遷移
-  void _navigateToArtworkCreationScreen() async {
-    // ローカルDBのみ読み込み（Firestoreへのアクセスは起動時に済んでいる）
-    await _loadTrajectories();
-
-    if (!mounted) return;
-
-    final result = await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => ArtworkCreationScreen(trajectories: trajectories),
-      ),
-    );
-
-    // 作品が保存された場合のみFirestoreと同期してギャラリーを更新
-    if (result != null) {
-      await _syncUsedTrajectories();
-      await _loadSavedArtworks();
-    }
-  }
-
-  // アートワークギャラリー画面に遷移
-  Future<void> _navigatetoArtworkGalleryScreen() async {
-    await _loadSavedArtworks();
-
-    if (!mounted) return;
-
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => ArtworkListScreen(savedArtworks: savedArtworks),
-      ),
-    );
-  }
-
-  // Garmin インポート画面に遷移
-  Future<void> _navigateToGarminImportScreen() async {
-    final result = await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => GarminImportScreen(),
-      ),
-    );
-
-    // インポート後、軌跡を再読み込み
-    if (result != null) {
-      await _loadTrajectories();
-    }
-  }
-
-  // ルート提案画面に遷移
-  Future<void> _navigateToRouteSuggestionScreen() async {
-    final result = await Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => RouteDesignCanvasScreen(),
-      ),
-    );
-
-    if (!mounted) return;
-    // ルート選択画面から戻った場合、トグルをフリーモードにリセット
+  /// ルート（{'routePath': List<LatLng>, 'metadata': Map}）を設定してルート追従モードにする
+  void _applySuggestedRoute(Map<String, dynamic> result) {
+    final routePath = result['routePath'] as List<LatLng>;
+    final metadata = result['metadata'] as Map<String, dynamic>?;
     setState(() {
-      _recordingMode = RecordingMode.freeMode;
+      _suggestedRoutePath = routePath;
+      _routeMetadata = metadata;
+      _recordingMode = RecordingMode.routeFollowMode;
     });
 
-    if (result != null && result is Map<String, dynamic>) {
-      setState(() {
-        _suggestedRoutePath = result['routePath'] as List<LatLng>;
-        _routeMetadata = result['metadata'] as Map<String, dynamic>;
-      });
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'ルートが設定されました: ${(_routeMetadata?['distance'] / 1000).toStringAsFixed(2)}km',
+    // ルート全体が見えるようにカメラを移動
+    if (routePath.length >= 2) {
+      final lats = routePath.map((p) => p.latitude);
+      final lons = routePath.map((p) => p.longitude);
+      _mapController?.animateCamera(
+        CameraUpdate.newLatLngBounds(
+          LatLngBounds(
+            southwest: LatLng(lats.reduce((a, b) => a < b ? a : b),
+                lons.reduce((a, b) => a < b ? a : b)),
+            northeast: LatLng(lats.reduce((a, b) => a > b ? a : b),
+                lons.reduce((a, b) => a > b ? a : b)),
           ),
+          60,
         ),
       );
     }
+
+    final distance = (metadata?['distance'] as num?)?.toDouble();
+    final name = metadata?['name'] as String?;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'ルートを設定しました'
+          '${name != null ? '：$name' : ''}'
+          '${distance != null ? '（${formatDistanceKm(distance / 1000)}）' : ''}',
+        ),
+      ),
+    );
+  }
+
+  /// アカウントのメニューの先頭に出す、名前とメールアドレス
+  ///
+  /// メールアドレスで登録した人には名前が無いため、そのときはメールアドレスだけを出す
+  Widget _buildAccountSummary(TextTheme textTheme, ColorScheme colorScheme) {
+    final user = _authService.currentUser;
+    final name = user?.displayName;
+    final email = user?.email;
+    final hasName = name != null && name.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          hasName ? name : (email ?? 'ユーザー'),
+          style: textTheme.titleSmall?.copyWith(color: colorScheme.onSurface),
+        ),
+        if (hasName && email != null)
+          Text(
+            email,
+            style: textTheme.bodySmall
+                ?.copyWith(color: colorScheme.onSurfaceVariant),
+          ),
+      ],
+    );
   }
 
   /// Polylineを構築（モードに応じて表示内容を分岐）
@@ -933,16 +885,17 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
     Set<Polyline> polylines = {};
 
     // 現在記録中の軌跡（青色）
-    polylines.add(
-      Polyline(
-        polylineId: PolylineId("current_route"),
-        points: _positions
-            .map((pos) => LatLng(pos.latitude, pos.longitude))
-            .toList(),
-        color: Colors.blue,
-        width: 5,
-      ),
-    );
+    if (_points.isNotEmpty) {
+      polylines.add(
+        Polyline(
+          polylineId: const PolylineId("current_route"),
+          points:
+              _points.map((pos) => LatLng(pos.latitude, pos.longitude)).toList(),
+          color: context.appColors.strokeNormal,
+          width: 5,
+        ),
+      );
+    }
 
     // ルート追従モード時、提案ルートを表示（緑色）
     if (_recordingMode == RecordingMode.routeFollowMode &&
@@ -952,7 +905,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
         Polyline(
           polylineId: PolylineId("suggested_route"),
           points: _suggestedRoutePath!,
-          color: Colors.green,
+          color: context.appColors.suggestedRoute,
           width: 4,
           geodesic: true,
         ),
@@ -964,56 +917,56 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
 
   @override
   void dispose() {
-    _stepStream?.cancel();
-    _positionStream?.cancel();
-    if (Platform.isAndroid) {
-      FlutterBackground.disableBackgroundExecution();
-    }
+    widget.suggestedRoute?.removeListener(_onSuggestedRoute);
+    appRouteObserver.unsubscribe(this);
+    WidgetsBinding.instance.removeObserver(this);
+    _flushPositionsBuffer();
+    _stopLocationAndSensors();
     super.dispose();
   }
 
+  // 画面の下のパネルの位置。Google の地図のロゴ（隠してはいけない）が見えるよう、
+  // 地図の下端から離す
+  static const double _mapLogoClearance = 60;
+
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Text('軌跡の記録', style: TextStyle(fontSize: 20)),
-            SizedBox(height: 4),
-            Text(
-              '歩数: $_stepCount 歩  距離: ${_totalDistance.toStringAsFixed(2)}km',
-              style: TextStyle(fontSize: 14),
-            ),
-          ],
-        ),
+        title: const Text('軌跡の記録'),
         actions: [
           // ユーザーアイコン（ログアウトメニュー）
           PopupMenuButton<String>(
+            tooltip: 'アカウント',
             icon: CircleAvatar(
               radius: 16,
               backgroundImage: _authService.currentUser?.photoURL != null
                   ? NetworkImage(_authService.currentUser!.photoURL!)
                   : null,
               child: _authService.currentUser?.photoURL == null
-                  ? Icon(Icons.person, size: 20)
+                  ? const Icon(Icons.person_rounded, size: 20)
                   : null,
             ),
             onSelected: (value) async {
               if (value == 'logout') {
-                final confirm = await showDialog<bool>(
+                final confirm = await showAdaptiveDialog<bool>(
                   context: context,
-                  builder: (context) => AlertDialog(
-                    title: Text('ログアウト'),
-                    content: Text('ログアウトしますか？'),
+                  builder: (dialogContext) => AlertDialog.adaptive(
+                    title: const Text('ログアウトしますか？'),
+                    content: const Text('ログイン画面に戻ります。'),
                     actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, false),
-                        child: Text('キャンセル'),
+                      adaptiveDialogAction(
+                        context: dialogContext,
+                        label: 'キャンセル',
+                        onPressed: () => Navigator.pop(dialogContext, false),
                       ),
-                      TextButton(
-                        onPressed: () => Navigator.pop(context, true),
-                        child: Text('ログアウト'),
+                      adaptiveDialogAction(
+                        context: dialogContext,
+                        label: 'ログアウト',
+                        isDefault: true,
+                        onPressed: () => Navigator.pop(dialogContext, true),
                       ),
                     ],
                   ),
@@ -1026,29 +979,16 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
             itemBuilder: (context) => [
               PopupMenuItem(
                 enabled: false,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _authService.currentUser?.displayName ?? 'ユーザー',
-                      style: TextStyle(
-                          fontWeight: FontWeight.bold, color: Colors.black),
-                    ),
-                    Text(
-                      _authService.currentUser?.email ?? '',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                  ],
-                ),
+                child: _buildAccountSummary(textTheme, colorScheme),
               ),
-              PopupMenuDivider(),
-              PopupMenuItem(
+              const PopupMenuDivider(),
+              const PopupMenuItem(
                 value: 'logout',
                 child: Row(
                   children: [
-                    Icon(Icons.logout, color: Colors.red),
-                    SizedBox(width: 8),
-                    Text('ログアウト', style: TextStyle(color: Colors.red)),
+                    Icon(Icons.logout_rounded),
+                    SizedBox(width: AppSpacing.sm),
+                    Text('ログアウト'),
                   ],
                 ),
               ),
@@ -1068,223 +1008,127 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen> {
               _setInitialCameraPosition();
             },
             polylines: _buildPolylines(),
-            myLocationEnabled: true,
-            myLocationButtonEnabled: true,
+            // 記録画面が最前面のときのみ現在地を表示（他画面では位置情報を使わない）
+            myLocationEnabled: _isMapLocationEnabled,
+            myLocationButtonEnabled: _isMapLocationEnabled,
           ),
-          // モード選択パネルとボタン（BottomNavigationBar の上）
+          // 記録中の距離・歩数・経過時間、モードの切り替え、記録ボタン（画面の下）
           Positioned(
-            bottom: 60,
-            left: 16,
-            right: 16,
+            bottom: _mapLogoClearance,
+            left: AppSpacing.lg,
+            right: AppSpacing.lg,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // モード切り替えトグル
-                Container(
-                  key: _modeToggleKey,
-                  decoration: BoxDecoration(
-                    color: Colors.grey[200],
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  padding: const EdgeInsets.all(4),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // フリーモード
-                      GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _recordingMode = RecordingMode.freeMode;
-                          });
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: _recordingMode == RecordingMode.freeMode
-                                ? Colors.blue[700]
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.location_on,
-                                size: 18,
-                                color: _recordingMode == RecordingMode.freeMode
-                                    ? Colors.white
-                                    : Colors.grey[600],
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'フリー',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                  color:
-                                      _recordingMode == RecordingMode.freeMode
-                                          ? Colors.white
-                                          : Colors.grey[600],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      // ルート追従モード
-                      GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _recordingMode = RecordingMode.routeFollowMode;
-                            if (_suggestedRoutePath == null ||
-                                _suggestedRoutePath!.isEmpty) {
-                              _navigateToRouteSuggestionScreen();
-                            }
-                          });
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: _recordingMode ==
-                                    RecordingMode.routeFollowMode
-                                ? Colors.orange[700]
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.route,
-                                size: 18,
-                                color: _recordingMode ==
-                                        RecordingMode.routeFollowMode
-                                    ? Colors.white
-                                    : Colors.grey[600],
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'ルート',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                  color: _recordingMode ==
-                                          RecordingMode.routeFollowMode
-                                      ? Colors.white
-                                      : Colors.grey[600],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                // アクションボタン
+                // 記録中はモードを変えないので、切り替えのあった場所に距離・歩数・時間を出す
+                // （地図を隠す面積を、記録前と同じくらいに抑える）
+                if (_isRecording)
+                  RecordingStats(
+                    distanceKm: _totalDistance,
+                    steps: _stepCount,
+                    stepsLabel: _stepsLabel,
+                    elapsed: _recordingStartedAt == null
+                        ? Duration.zero
+                        : DateTime.now().difference(_recordingStartedAt!),
+                    width: _modeSwitchWidth,
+                  )
+                else
+                  _buildModeSwitch(),
+                const SizedBox(height: AppSpacing.md),
+                // 記録ボタンも、モードの切り替えと同じ幅にそろえる
                 SizedBox(
                   key: _recordButtonKey,
-                  width: 200,
-                  child: ElevatedButton.icon(
-                    onPressed: _isRecording
-                        ? _stopRecording
-                        : (_recordingMode == RecordingMode.routeFollowMode &&
-                                (_suggestedRoutePath == null ||
-                                    _suggestedRoutePath!.isEmpty))
-                            ? _navigateToRouteSuggestionScreen
-                            : _startRecording,
-                    icon: Icon(
-                      _isRecording
-                          ? Icons.stop_rounded
-                          : (_recordingMode == RecordingMode.routeFollowMode &&
-                                  (_suggestedRoutePath == null ||
-                                      _suggestedRoutePath!.isEmpty))
-                              ? Icons.add_location
-                              : Icons.play_arrow_rounded,
-                    ),
-                    label: Text(
-                      _isRecording
-                          ? '記録停止'
-                          : (_recordingMode == RecordingMode.routeFollowMode &&
-                                  (_suggestedRoutePath == null ||
-                                      _suggestedRoutePath!.isEmpty))
-                              ? 'ルート提案'
-                              : '記録開始',
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: _isRecording
-                          ? Colors.red[600]
-                          : (_recordingMode == RecordingMode.routeFollowMode &&
-                                  (_suggestedRoutePath == null ||
-                                      _suggestedRoutePath!.isEmpty))
-                              ? Colors.orange[700]
-                              : Colors.blue[700],
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
+                  width: _modeSwitchWidth,
+                  child: _buildRecordButton(context),
                 ),
               ],
             ),
           ),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        type: BottomNavigationBarType.fixed,
-        currentIndex: 0,
-        selectedItemColor: Colors.blue,
-        unselectedItemColor: Colors.grey,
-        items: [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.location_on),
-            label: '軌跡の記録',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.brush),
-            label: '作品の制作',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.download),
-            label: 'Garmin',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.collections),
-            label: 'ギャラリー',
-          ),
-        ],
-        onTap: (index) {
-          switch (index) {
-            case 0:
-              break;
-            case 1:
-              _navigateToArtworkCreationScreen();
-              break;
-            case 2:
-              _navigateToGarminImportScreen();
-              break;
-            case 3:
-              _navigatetoArtworkGalleryScreen();
-              break;
-          }
-        },
-      ),
     );
   }
 
+  // モードの切り替えの、選択肢 1 つの幅と全体の幅（記録中の表示も同じ幅にする）
+  static const double _modeSegmentWidth = 112;
+  static const double _modeSwitchWidth = _modeSegmentWidth * 2 + AppSpacing.xs * 2;
+
+  /// 記録モード（フリー・ルート）の切り替え
+  ///
+  /// 選択中の背景がスライドして移り、指でスライドしても切り替えられる。
+  /// 選択中の「ルート」をもう一度押すと、保存したルートを選び直せる
+  Widget _buildModeSwitch() {
+    return SlidingSegmentedControl<RecordingMode>(
+      key: _modeToggleKey,
+      segmentWidth: _modeSegmentWidth,
+      segments: const [
+        SlidingSegment(
+          value: RecordingMode.freeMode,
+          label: 'フリー',
+          icon: Icons.location_on_rounded,
+        ),
+        SlidingSegment(
+          value: RecordingMode.routeFollowMode,
+          label: 'ルート',
+          icon: Icons.route_rounded,
+        ),
+      ],
+      selected: _recordingMode,
+      onSelected: (mode) {
+        setState(() => _recordingMode = mode);
+        // 記録中でなければ、保存したルートから選ぶ（選び直すときも）
+        if (mode == RecordingMode.routeFollowMode && !_isRecording) {
+          _navigateToSavedRouteList();
+        }
+      },
+    );
+  }
+
+  /// 記録ボタン（その画面の主な操作。記録中は止めるボタンにする）
+  Widget _buildRecordButton(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    // 幅は外側の SizedBox（モードの切り替えと同じ幅）に合わせる
+    const size = Size.fromHeight(48);
+    if (_isRecording) {
+      // 記録中であることが一目で分かるよう、止めるボタンは error の赤にする
+      return FilledButton.icon(
+        onPressed: _stopRecording,
+        icon: const Icon(Icons.stop_rounded),
+        label: const Text('記録を停止'),
+        style: FilledButton.styleFrom(
+          backgroundColor: colorScheme.error,
+          foregroundColor: colorScheme.onError,
+          minimumSize: size,
+        ),
+      );
+    }
+    final needsRoute = _recordingMode == RecordingMode.routeFollowMode &&
+        (_suggestedRoutePath == null || _suggestedRoutePath!.isEmpty);
+    if (needsRoute) {
+      return FilledButton.tonalIcon(
+        onPressed: _navigateToSavedRouteList,
+        icon: const Icon(Icons.list_rounded),
+        label: const Text('ルートを選択'),
+        style: FilledButton.styleFrom(minimumSize: size),
+      );
+    }
+    return FilledButton.icon(
+      onPressed: _startRecording,
+      icon: const Icon(Icons.play_arrow_rounded),
+      label: const Text('記録を開始'),
+      style: FilledButton.styleFrom(minimumSize: size),
+    );
+  }
+
+  /// 地図の初期表示位置を現在地に合わせる（1 回だけの測位。常時の追跡はしない）
   Future<void> _setInitialCameraPosition() async {
+    if (!_hasLocationPermission || _mapController == null) return;
     try {
-      Position position = await Geolocator.getCurrentPosition();
+      Position position = await Geolocator.getCurrentPosition(
+        locationSettings:
+            const LocationSettings(accuracy: LocationAccuracy.medium),
+      );
       if (!mounted) return;
-      setState(() {
-        _currentPosition = position;
-      });
 
       _mapController?.animateCamera(
         CameraUpdate.newCameraPosition(

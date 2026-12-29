@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<!--
+  作品の共有ページのテンプレート。Cloud Functions（functions/src/index.ts）が
+  {{...}} を埋めて返す（SNS のクローラーは JavaScript を実行しないため、
+  OGP の meta タグと共有データはサーバー側で埋め込む）
+-->
+<title>{{TITLE}}</title>
+<meta name="description" content="{{DESCRIPTION}}">
+<meta property="og:title" content="{{TITLE}}">
+<meta property="og:description" content="{{DESCRIPTION}}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{{PAGE_URL}}">
+<meta property="og:image" content="{{IMAGE_URL}}">
+<meta property="og:site_name" content="GPStroke">
+<meta name="twitter:card" content="summary">
+<!-- タブのアイコンとホーム画面に追加したときのアイコンはアプリアイコン（ファイルは hosting/public に置く） -->
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+  :root {
+    /* 色はデザイン定義書の「軌跡・作品の色」と同じ名前（小文字とハイフン）・同じ値にする
+       （アプリのスライドショーと同じ色） */
+    --slideshow-background: #111318;
+    --on-slideshow: #f2f2f2;
+    --canvas-background: #eeeeee;
+    --stroke-normal: #2196f3;
+    --stroke-highlight: #f44336;
+    --steps-accent: #64b5f6;
+    --distance-accent: #81c784;
+    /* 上の色を透かした色（末尾の数字が不透明度の %．アプリと同じ割合） */
+    --on-slideshow-65: rgba(242, 242, 242, 0.65);   /* 薄い文字 */
+    --on-slideshow-40: rgba(242, 242, 242, 0.40);   /* 設定シートの取っ手 */
+    --on-slideshow-28: rgba(242, 242, 242, 0.28);   /* 押している間のボタン */
+    --on-slideshow-22: rgba(242, 242, 242, 0.22);   /* 進行バーのまだ再生していない部分 */
+    --on-slideshow-12: rgba(242, 242, 242, 0.12);   /* ボタンの下地 */
+    --slideshow-background-72: rgba(17, 19, 24, 0.72);  /* 地図の上の記録カード */
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--slideshow-background);
+    color: var(--on-slideshow);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  #app {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  header {
+    flex: none;
+    padding: 12px 16px 8px;
+    text-align: center;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  header .summary {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--on-slideshow-65);
+  }
+  #stage-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 8px;
+  }
+  #stage {
+    position: relative;
+    overflow: hidden;
+    background: var(--canvas-background);
+    border-radius: 10px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  }
+  #map-layer {
+    position: absolute;
+    left: 0; top: 0;
+    width: 0; height: 0;
+    opacity: 0;
+    transform-origin: center center;
+    will-change: opacity, transform;
+    pointer-events: none;
+  }
+  #map { width: 100%; height: 100%; }
+  #art {
+    position: absolute;
+    left: 0; top: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+  }
+  #info-card {
+    position: absolute;
+    left: 12px; right: 12px; bottom: 12px;
+    padding: 10px 14px;
+    background: var(--slideshow-background-72);
+    border-radius: 12px;
+    color: var(--on-slideshow);
+    font-size: 12px;
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+    gap: 8px;
+    opacity: 0;
+    transition: opacity 0.4s ease;
+    pointer-events: none;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+  #info-card .item { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  #info-card .item svg { width: 14px; height: 14px; }
+  #info-card .date { color: var(--on-slideshow); font-weight: 600; }
+  #info-card .steps svg { fill: var(--steps-accent); }
+  #info-card .distance svg { fill: var(--distance-accent); }
+  #controls {
+    flex: none;
+    padding: 10px 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: center;
+  }
+  #progress {
+    width: 100%;
+    max-width: 480px;
+    display: flex;
+    gap: 4px;
+    height: 4px;
+  }
+  #progress span {
+    flex: 1;
+    background: var(--on-slideshow-22);
+    border-radius: 2px;
+    overflow: hidden;
+    position: relative;
+  }
+  #progress span::after {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 0;
+    background: var(--stroke-highlight);
+    transition: width 0.3s ease;
+  }
+  #progress span.done::after { width: 100%; background: var(--on-slideshow); }
+  #progress span.active::after { width: 100%; }
+  .buttons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .buttons button {
+    appearance: none;
+    border: 0;
+    background: var(--on-slideshow-12);
+    color: var(--on-slideshow);
+    width: 40px; height: 40px;
+    border-radius: 20px;
+    font-size: 16px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .buttons button:active { background: var(--on-slideshow-28); }
+  .buttons button.wide { width: auto; padding: 0 14px; font-size: 13px; font-weight: 600; }
+  .buttons button svg { width: 18px; height: 18px; fill: var(--on-slideshow); }
+  .buttons .counter {
+    min-width: 56px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--on-slideshow-65);
+    font-variant-numeric: tabular-nums;
+  }
+  /* 再生順・再生方法の設定シート（アプリの設定シートと同じ見た目） */
+  #settings-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+    z-index: 20;
+  }
+  #settings {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    max-width: 520px;
+    margin: 0 auto;
+    padding: 10px 16px calc(16px + env(safe-area-inset-bottom));
+    background: var(--slideshow-background);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.45);
+    transform: translateY(100%);
+    visibility: hidden;
+    transition: transform 0.22s ease, visibility 0s linear 0.22s;
+    z-index: 21;
+  }
+  body.settings-open #settings-backdrop { opacity: 1; pointer-events: auto; }
+  body.settings-open #settings {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.22s ease;
+  }
+  #settings .handle {
+    width: 36px; height: 4px;
+    margin: 0 auto 14px;
+    border-radius: 2px;
+    background: var(--on-slideshow-40);
+  }
+  #settings .group + .group { margin-top: 18px; }
+  #settings .group-title { margin-bottom: 8px; font-size: 13px; color: var(--on-slideshow-65); }
+  #settings .options { display: flex; flex-wrap: wrap; gap: 8px; }
+  #settings .options button {
+    appearance: none;
+    border: 0;
+    min-height: 40px;
+    padding: 0 14px;
+    border-radius: 20px;
+    background: var(--on-slideshow-12);
+    color: var(--on-slideshow);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #settings .options button[aria-pressed="true"] { background: var(--on-slideshow); color: var(--slideshow-background); }
+  /* 狭い画面でも再生バーのボタンを一列に収める */
+  @media (max-width: 360px) {
+    .buttons { gap: 4px; }
+    .buttons .counter { min-width: 44px; }
+    .buttons button.wide { padding: 0 10px; }
+  }
+  /* 下に横組み G（アイコン＋ロゴ G）と一言。上の作品名が主役なので、名前を出すのはここだけ */
+  footer {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--on-slideshow-65);
+    padding: 0 16px 10px;
+  }
+  footer .lockup { display: block; height: 18px; width: auto; }
+  footer a { color: inherit; }
+  #status {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 24px;
+    background: var(--slideshow-background);
+    z-index: 10;
+    font-size: 14px;
+    line-height: 1.7;
+  }
+  #status.hidden { display: none; }
+  #status .spinner {
+    width: 28px; height: 28px;
+    border: 3px solid var(--on-slideshow-22);
+    border-top-color: var(--on-slideshow);
+    border-radius: 50%;
+    margin: 0 auto 14px;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1 id="artwork-name">GPStroke</h1>
+    <div class="summary" id="artwork-summary"></div>
+  </header>
+  <div id="stage-wrap">
+    <div id="stage">
+      <div id="map-layer"><div id="map"></div></div>
+      <canvas id="art"></canvas>
+      <div id="info-card">
+        <div class="item date" id="info-date"></div>
+        <div class="item steps">
+          <svg viewBox="0 0 24 24"><path d="M13.5 5.5c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM9.8 8.9 7 23h2.1l1.8-8 2.1 2v6h2v-7.5l-2.1-2 .6-3C14.8 12 16.8 13 19 13v-2c-1.9 0-3.5-1-4.3-2.4l-1-1.6c-.4-.6-1-1-1.7-1-.3 0-.5.1-.8.1L6 8.3V13h2V9.6l1.8-.7"/></svg>
+          <span id="info-steps"></span>
+        </div>
+        <div class="item distance">
+          <svg viewBox="0 0 24 24"><path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 10H3V8h2v4h2V8h2v4h2V8h2v4h2V8h2v4h2V8h2v8z"/></svg>
+          <span id="info-distance"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="controls">
+    <div id="progress"></div>
+    <div class="buttons">
+      <button id="btn-prev" title="前のストローク" aria-label="前のストローク">
+        <svg viewBox="0 0 24 24"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+      </button>
+      <button id="btn-play" title="再生 / 停止" aria-label="再生 / 停止">
+        <svg id="icon-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        <svg id="icon-pause" viewBox="0 0 24 24" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+      </button>
+      <button id="btn-next" title="次のストローク" aria-label="次のストローク">
+        <svg viewBox="0 0 24 24"><path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+      </button>
+      <span class="counter" id="counter">- / -</span>
+      <button id="btn-speed" class="wide" title="再生速度">1 倍速</button>
+      <button id="btn-settings" title="再生順・再生方法" aria-label="再生順・再生方法" aria-haspopup="dialog" aria-controls="settings">
+        <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+      </button>
+    </div>
+  </div>
+  <footer>
+    <img class="lockup" src="/lockup-g-dark.svg" width="73" height="18" alt="GPStroke">
+    <div>日常の歩行を集めて描く GPS アート</div>
+  </footer>
+</div>
+<!-- 再生順・再生方法の設定シート（開いている間は再生を止め、閉じたときに反映する） -->
+<div id="settings-backdrop"></div>
+<div id="settings" role="dialog" aria-modal="true" aria-label="再生順・再生方法">
+  <div class="handle"></div>
+  <div class="group">
+    <div class="group-title">再生順</div>
+    <div class="options">
+      <button type="button" data-order="recorded" aria-pressed="true">記録順</button>
+      <button type="button" data-order="distance" aria-pressed="false">距離の長い順</button>
+      <button type="button" data-order="placement" aria-pressed="false">配置順</button>
+    </div>
+  </div>
+  <div class="group">
+    <div class="group-title">再生方法</div>
+    <div class="options">
+      <button type="button" data-style="highlight" aria-pressed="true">ハイライト</button>
+      <button type="button" data-style="reveal" aria-pressed="false">一つずつ出現</button>
+    </div>
+  </div>
+</div>
+<div id="status"><div><div class="spinner"></div><div id="status-text">作品を読み込んでいます…</div></div></div>
+
+<!-- 共有データ（作品が見つからない場合は null） -->
+<script id="share-data" type="application/json">{{SHARE_DATA}}</script>
+<script>
+/* =========================================================================
+ * 設定
+ * ---------------------------------------------------------------------- */
+const CONFIG = {
+  // Google Maps JavaScript API のブラウザ用キー
+  // （Google Cloud Console で「HTTP リファラー: https://gpstroke.web.app/*」と
+  //   「API の制限: Maps JavaScript API」をかけたキーを設定する。
+  //   未設定の場合は地図なしでストロークと記録情報のみ再生する）
+  MAPS_API_KEY: 'AIzaSyAxCULH__PkKKLl3ZHt_YH7MNSzws3ZYVY',
+  // Google Maps のマップ ID（JavaScript・ベクター・「回転」を有効にしたもの）
+  // 指定すると、地図の向き（heading）を変えてストロークの回転に合わせる（地名の文字は正立したまま）。
+  // 未設定のときや、ベクター地図を表示できない環境では、地図全体を CSS で回転させる
+  MAP_ID: '59a88af2f342ba3a8ca74a1e',
+};
+
+/* スライドショーのタイミング（ミリ秒、1 倍速時） */
+const TIMING = {
+  intro: 1200,        // 作品全体を表示
+  revealIntro: 600,   // 「一つずつ出現」で、何も描かれていないキャンバスを見せる（アプリと同じ）
+  highlight: 900,     // ストロークを赤くハイライト
+  mapFadeIn: 600,     // 地図のフェードイン（整列済みの状態で表示）
+  align: 900,         // 整列の余韻（アプリと同じ微細なスケール効果）
+  hold: 2400,         // 整列状態で表示
+  mapFadeOut: 500,    // 地図のフェードアウト
+  gap: 300,           // 次のストロークまでの間
+};
+
+/* アプリ側 PolylinePainter と同じ描画パラメータ */
+const TRAJECTORY_SIZE = 100;   // ストロークのコンテナサイズ（論理 px）
+const PADDING = 0.1;           // コンテナ内の余白（10%）
+// 軌跡の色は CSS の --stroke-normal・--stroke-highlight から読む
+// （デザイン定義書の strokeNormal・strokeHighlight．アプリと同じ色）
+const rootStyle = getComputedStyle(document.documentElement);
+const COLOR_NORMAL = rootStyle.getPropertyValue('--stroke-normal').trim();
+const COLOR_HIGHLIGHT = rootStyle.getPropertyValue('--stroke-highlight').trim();
+const MAP_OPACITY = 0.85;
+
+/* =========================================================================
+ * Encoded Polyline のデコード（lib/utils/polyline_codec.dart と対）
+ * ---------------------------------------------------------------------- */
+function decodePolyline(encoded, precision = 5) {
+  const factor = Math.pow(10, precision);
+  const points = [];
+  let index = 0, lat = 0, lng = 0;
+  while (index < encoded.length) {
+    let shift = 0, result = 0, byte;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+    shift = 0; result = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lng += (result & 1) ? ~(result >> 1) : (result >> 1);
+    points.push({ lat: lat / factor, lng: lng / factor });
+  }
+  return points;
+}
+
+/* =========================================================================
+ * Web Mercator（アプリ側 PolylinePainter と同じ式）
+ * ---------------------------------------------------------------------- */
+const mercX = lng => lng * Math.PI / 180;
+const mercY = lat => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI / 180) / 2));
+const invMercX = x => x * 180 / Math.PI;
+const invMercY = y => (2 * (Math.atan(Math.exp(y)) - Math.PI / 4)) * 180 / Math.PI;
+
+/**
+ * PolylinePainter.getDrawingParameters + 座標変換の移植
+ *
+ * coords は平面にした座標（y は北が大きい）
+ */
+function drawingFromCoords(coords) {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const c of coords) {
+    if (c.x < minX) minX = c.x; if (c.x > maxX) maxX = c.x;
+    if (c.y < minY) minY = c.y; if (c.y > maxY) maxY = c.y;
+  }
+  const xr = Math.abs(maxX - minX) > 0 ? maxX - minX : 0.001;
+  const yr = Math.abs(maxY - minY) > 0 ? maxY - minY : 0.001;
+  const aspect = xr / yr;
+  let scaleX, scaleY;
+  if (aspect > 1) {          // 横長：幅基準
+    scaleX = TRAJECTORY_SIZE * (1 - PADDING * 2);
+    scaleY = scaleX / aspect;
+  } else {                   // 縦長：高さ基準
+    scaleY = TRAJECTORY_SIZE * (1 - PADDING * 2);
+    scaleX = scaleY * aspect;
+  }
+  const offX = (TRAJECTORY_SIZE - scaleX) / 2;
+  const offY = (TRAJECTORY_SIZE - scaleY) / 2;
+  const pixels = coords.map(c => ({
+    x: (c.x - minX) / xr * scaleX + offX,
+    y: TRAJECTORY_SIZE - ((c.y - minY) / yr * scaleY + offY),
+  }));
+  return { minX, maxX, minY, maxY, xr, yr, scaleX, scaleY, offX, offY, pixels };
+}
+
+/** 緯度経度の点から描く（地図を公開する共有データ） */
+function computeDrawing(points) {
+  const drawing = drawingFromCoords(points.map(p => ({ x: mercX(p.lng), y: mercY(p.lat) })));
+  let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+  for (const p of points) {
+    if (p.lat < minLat) minLat = p.lat; if (p.lat > maxLat) maxLat = p.lat;
+    if (p.lng < minLng) minLng = p.lng; if (p.lng > maxLng) maxLng = p.lng;
+  }
+  return { ...drawing, minLat, maxLat, minLng, maxLng };
+}
+
+/**
+ * ストロークの形だけから描く（地図を公開しない共有データ）
+ *
+ * 形はアプリがメルカトル図法で平面にしてから 0〜1 にそろえた座標（lat が縦、lng が横）。
+ * 縦横の比を保っているので、緯度経度から描いたときと同じ形になる
+ */
+function computeShapeDrawing(points) {
+  return drawingFromCoords(points.map(p => ({ x: p.lng, y: p.lat })));
+}
+
+/**
+ * ステージ上の点（アプリのキャンバス座標系）→ 地理座標
+ * （artwork_detail_screen.dart の inverseTransformScreenToLatLng の移植）
+ */
+function screenToLatLng(stroke, sx, sy) {
+  const d = stroke.drawing;
+  const rx = sx - stroke.x, ry = sy - stroke.y;
+  let scx, scy;
+  if (stroke.rotation !== 0) {
+    const c = Math.cos(stroke.rotation), s = Math.sin(stroke.rotation);
+    scx = rx * c + ry * s;
+    scy = -rx * s + ry * c;
+  } else { scx = rx; scy = ry; }
+  const relX = scx / stroke.scale, relY = scy / stroke.scale;
+  const baseX = relX + TRAJECTORY_SIZE / 2, baseY = relY + TRAJECTORY_SIZE / 2;
+  const normX = (baseX - d.offX) / d.scaleX;
+  const normY = (TRAJECTORY_SIZE - baseY - d.offY) / d.scaleY;
+  return { lat: invMercY(normY * d.yr + d.minY), lng: invMercX(normX * d.xr + d.minX) };
+}
+
+/* =========================================================================
+ * 共有データ（Cloud Functions がページに埋め込む）
+ * ---------------------------------------------------------------------- */
+function readSharedArtwork() {
+  const el = document.getElementById('share-data');
+  if (!el) return null;
+  try {
+    return JSON.parse(el.textContent);
+  } catch (e) {
+    console.error(e);
+    return null;
+  }
+}
+
+/* =========================================================================
+ * 表示ユーティリティ
+ * ---------------------------------------------------------------------- */
+const $ = id => document.getElementById(id);
+const pad2 = n => String(n).padStart(2, '0');
+function formatDate(iso) {
+  if (!iso) return '記録日時不明';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '記録日時不明';
+  return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+const formatSteps = n => `${(n || 0).toLocaleString('ja-JP')} 歩`;
+const formatKm = km => `${(km || 0).toFixed(2)} km`;
+const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
+
+/* =========================================================================
+ * ビューア本体
+ * ---------------------------------------------------------------------- */
+const viewer = {
+  artwork: null,
+  strokes: [],
+  // ステージ
+  stage: $('stage'), canvas: $('art'), ctx: null,
+  k: 1, stageW: 0, stageH: 0,
+  // 描画状態
+  highlightIndex: -1,   // 赤くハイライト中のストローク
+  // 地図
+  map: null, mapPolyline: null, mapsReady: false, mapsFailed: false,
+  mapRotation: 0, mapResidualScale: 1, mapEffectScale: 1,
+  vectorMap: false,     // 地図の向き（heading）を変えられるベクター地図か
+  lastCamera: null,     // 最後に合わせたカメラ（地図の種類が決まったときに合わせ直す）
+  // 再生
+  playing: false, speed: 1, speedOptions: [1, 2, 3],
+  currentIndex: -1, run: 0,
+  started: false,       // 再生を始めたか（自動再生の前に、再生ボタンなどで始めた場合も含む）
+  // 再生順と再生方法（見る人はみな 記録順・ハイライト から始める）
+  order: 'recorded', style: 'highlight',
+  playOrder: [],        // 再生順に並べた strokes のインデックス（currentIndex はこの中の位置）
+  playPosition: [],     // strokes のインデックス → 再生順での位置
+  drawOrder: [],        // 描く順（作品の重なり順。奥から手前）
+  appear: 1,            // 「一つずつ出現」で現れる途中のストロークの濃さ（0〜1）
+};
+
+function setStatus(text, spinner) {
+  $('status').classList.remove('hidden');
+  $('status-text').innerHTML = text;
+  document.querySelector('#status .spinner').style.display = spinner ? '' : 'none';
+}
+function hideStatus() { $('status').classList.add('hidden'); }
+
+/** 歩いた場所（地図）を公開している共有データか（設定ができる前の共有データは公開） */
+const showsLocation = doc => doc.showLocation !== false;
+
+function loadArtwork(doc) {
+  viewer.artwork = doc;
+  const withLocation = showsLocation(doc);
+  viewer.strokes = (doc.strokes || []).map((s, i) => {
+    // 地図を公開しない共有データには緯度経度が無く、形（shape）だけがある
+    const points = decodePolyline((withLocation ? s.polyline : s.shape) || '');
+    const drawing = points.length
+      ? (withLocation ? computeDrawing(points) : computeShapeDrawing(points))
+      : null;
+    return {
+      index: i,
+      points: withLocation ? points : [],
+      x: Number(s.x), y: Number(s.y),
+      scale: Number(s.scale) || 1, rotation: Number(s.rotation) || 0,
+      layer: Number.isFinite(Number(s.layer)) ? Number(s.layer) : i,
+      date: s.date, steps: Number(s.steps) || 0, distance: Number(s.distance) || 0,
+      drawing,
+    };
+  }).filter(s => s.drawing);
+  // 作品の重なり順（奥から手前）に描く
+  viewer.drawOrder = viewer.strokes.map((_, i) => i)
+    .sort((a, b) => viewer.strokes[a].layer - viewer.strokes[b].layer || a - b);
+  applySettings(viewer.order, viewer.style);
+
+  $('artwork-name').textContent = doc.artworkName || 'GPStroke';
+  document.title = `${doc.artworkName || '作品'} | GPStroke`;
+  $('artwork-summary').textContent =
+    `${viewer.strokes.length} ストローク · ${formatSteps(doc.totalSteps)} · ${formatKm(doc.totalDistance)}` +
+    (withLocation ? '' : ' · 場所は非公開');
+
+  const progress = $('progress');
+  progress.innerHTML = '';
+  viewer.playOrder.forEach(() => progress.appendChild(document.createElement('span')));
+  updateCounter();
+}
+
+/* ---- 再生順・再生方法 ---- */
+/** 再生順での位置 → ストローク */
+const strokeAt = pos => viewer.strokes[viewer.playOrder[pos]];
+
+/**
+ * 再生順（Functions が共有データから求めた並び。アプリと同じ決め方）を、
+ * viewer.strokes のインデックスの並びにする（描けないストロークは除く）
+ */
+function playOrderOf(order) {
+  const positions = new Map(viewer.strokes.map((s, i) => [s.index, i]));
+  const indices = viewer.artwork.playOrders && viewer.artwork.playOrders[order];
+  if (!Array.isArray(indices)) return viewer.strokes.map((_, i) => i);
+  return indices.map(i => positions.get(i)).filter(i => i !== undefined);
+}
+
+function applySettings(order, style) {
+  viewer.order = order;
+  viewer.style = style;
+  viewer.playOrder = playOrderOf(order);
+  viewer.playPosition = [];
+  viewer.playOrder.forEach((strokeIndex, pos) => { viewer.playPosition[strokeIndex] = pos; });
+}
+
+/* ---- ステージのサイズ調整（キャンバス比率を保ってフィット） ---- */
+function layout() {
+  const wrap = $('stage-wrap');
+  const cw = viewer.artwork.canvasWidth, ch = viewer.artwork.canvasHeight;
+  const availW = wrap.clientWidth - 16, availH = wrap.clientHeight - 8;
+  const k = Math.max(0.05, Math.min(availW / cw, availH / ch));
+  viewer.k = k;
+  viewer.stageW = Math.round(cw * k);
+  viewer.stageH = Math.round(ch * k);
+  viewer.stage.style.width = viewer.stageW + 'px';
+  viewer.stage.style.height = viewer.stageH + 'px';
+
+  const dpr = window.devicePixelRatio || 1;
+  viewer.canvas.width = Math.round(viewer.stageW * dpr);
+  viewer.canvas.height = Math.round(viewer.stageH * dpr);
+  viewer.ctx = viewer.canvas.getContext('2d');
+  viewer.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // 地図レイヤー：回転してもステージを覆えるよう対角線長の正方形にする
+  const side = Math.ceil(Math.hypot(viewer.stageW, viewer.stageH));
+  const layer = $('map-layer');
+  layer.style.width = side + 'px';
+  layer.style.height = side + 'px';
+  layer.style.left = ((viewer.stageW - side) / 2) + 'px';
+  layer.style.top = ((viewer.stageH - side) / 2) + 'px';
+  applyMapTransform();
+  if (viewer.map) google.maps.event.trigger(viewer.map, 'resize');
+  draw();
+}
+
+/* ---- 作品の描画（アプリの Positioned + Transform.rotate/scale + PolylinePainter と同じ変換） ---- */
+function draw() {
+  const ctx = viewer.ctx;
+  if (!ctx) return;
+  ctx.clearRect(0, 0, viewer.stageW, viewer.stageH);
+  const k = viewer.k;
+  const drawStroke = (s, highlighted, appear) => {
+    // ハイライト中も大きさは変えない（赤色と線の太さだけで示す）。
+    // 大きさを変えると、元の大きさで整列した地図上のルートとずれてしまう
+    const scale = s.scale;
+    ctx.save();
+    ctx.translate(s.x * k, s.y * k);
+    if (appear < 1) {
+      // 「一つずつ出現」で現れる途中: 少し縮んだ状態から浮かび上がる（アプリと同じ）
+      ctx.globalAlpha = appear;
+      const grow = 0.92 + 0.08 * appear;
+      ctx.scale(grow, grow);
+    }
+    ctx.rotate(s.rotation);
+    ctx.scale(scale * k, scale * k);
+    ctx.translate(-TRAJECTORY_SIZE / 2, -TRAJECTORY_SIZE / 2);
+    ctx.lineWidth = (highlighted ? 5 : 4) / scale;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    // ハイライト中以外のストロークはアプリと同じく青のまま
+    ctx.strokeStyle = highlighted ? COLOR_HIGHLIGHT : COLOR_NORMAL;
+    ctx.beginPath();
+    s.drawing.pixels.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+    ctx.stroke();
+    ctx.restore();
+  };
+  // 「一つずつ出現」では、まだ順番が来ていないストロークを描かない
+  const reveal = viewer.style === 'reveal';
+  const visible = i => !reveal || viewer.playPosition[i] <= viewer.currentIndex;
+  const appearing = reveal ? viewer.playOrder[viewer.currentIndex] : undefined;
+  const appearOf = i => (i === appearing ? viewer.appear : 1);
+  // 作品の重なり順（奥から手前）に描き、ハイライト中のストロークは一番上に描く
+  let highlighted = -1;
+  for (const i of viewer.drawOrder) {
+    if (!visible(i)) continue;
+    if (viewer.strokes[i].index === viewer.highlightIndex) { highlighted = i; continue; }
+    drawStroke(viewer.strokes[i], false, appearOf(i));
+  }
+  if (highlighted >= 0) drawStroke(viewer.strokes[highlighted], true, appearOf(highlighted));
+}
+
+/* ---- Google Maps ---- */
+function loadMapsApi() {
+  if (!CONFIG.MAPS_API_KEY) { viewer.mapsFailed = true; return; }
+  window.gm_authFailure = () => {
+    console.warn('Google Maps の認証に失敗しました。MAPS_API_KEY と HTTP リファラー制限を確認してください。');
+    viewer.mapsFailed = true;
+    viewer.map = null;
+    $('map-layer').style.opacity = 0;
+  };
+  window.onMapsReady = () => {
+    viewer.mapsReady = true;
+    try {
+      viewer.map = new google.maps.Map($('map'), {
+        center: { lat: 35.0, lng: 135.0 },
+        zoom: 15,
+        disableDefaultUI: true,
+        gestureHandling: 'none',
+        keyboardShortcuts: false,
+        clickableIcons: false,
+        isFractionalZoomEnabled: true,
+        mapTypeId: 'roadmap',
+        ...(CONFIG.MAP_ID ? { mapId: CONFIG.MAP_ID, heading: 0, tilt: 0 } : {}),
+      });
+      // ベクター地図かどうかは、地図の表示が始まってから分かる
+      const updateRenderingType = () => {
+        viewer.vectorMap = !!CONFIG.MAP_ID &&
+          viewer.map.getRenderingType() === google.maps.RenderingType.VECTOR;
+        if (viewer.lastCamera) setCamera(viewer.lastCamera);
+      };
+      viewer.map.addListener('renderingtype_changed', updateRenderingType);
+      updateRenderingType();
+    } catch (e) {
+      console.warn('Google Maps の初期化に失敗:', e);
+      viewer.mapsFailed = true;
+    }
+  };
+  const script = document.createElement('script');
+  script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(CONFIG.MAPS_API_KEY)}` +
+    `&callback=onMapsReady&loading=async&language=ja&region=JP&v=weekly`;
+  script.async = true;
+  script.onerror = () => { viewer.mapsFailed = true; };
+  document.head.appendChild(script);
+}
+
+function applyMapTransform() {
+  $('map-layer').style.transform =
+    `rotate(${viewer.mapRotation}rad) scale(${viewer.mapResidualScale * viewer.mapEffectScale})`;
+}
+
+/**
+ * ストロークに地図を重ねるためのカメラ位置
+ * （artwork_detail_screen.dart の _calculateWebMercatorMapAlignment の移植）
+ *  - 中心: ステージ中心に描画される地理座標（オーバーレイ変換の逆算）
+ *  - ズーム: 1 mercator ラジアンあたりの表示ピクセル数から算出
+ *  - 回転: ストロークの回転角。ベクター地図では地図の向き（heading）で、
+ *          それ以外では地図レイヤーの CSS 回転で合わせる（setCamera）
+ */
+function alignedCamera(stroke) {
+  const cw = viewer.artwork.canvasWidth, ch = viewer.artwork.canvasHeight;
+  const center = screenToLatLng(stroke, cw / 2, ch / 2);
+  const pxPerRadian = stroke.drawing.scaleX * stroke.scale * viewer.k / stroke.drawing.xr;
+  const zoom = Math.log2(pxPerRadian * 2 * Math.PI / 256);
+  return { center, zoom: Math.min(21, Math.max(3, zoom)), rotation: stroke.rotation };
+}
+
+function setCamera(cam) {
+  if (!viewer.map) return;
+  viewer.lastCamera = cam;
+  viewer.mapRotation = cam.rotation;
+  if (viewer.vectorMap) {
+    // ベクター地図: 地図の向きを変えて回す（地名の文字は正立したまま。アプリと同じ見え方）。
+    // CSS の rotate は時計回り、heading は地図の上が向く方位なので、符号が逆になる
+    const heading = ((-cam.rotation * 180 / Math.PI) % 360 + 360) % 360;
+    viewer.map.moveCamera({ center: cam.center, zoom: cam.zoom, heading, tilt: 0 });
+    // マップ ID で回転が有効になっていないなどで向きが変わらなかったときは、CSS で回す
+    const actualHeading = viewer.map.getHeading();
+    const diff = Math.abs((((actualHeading ?? 0) - heading) % 360 + 540) % 360 - 180);
+    if (diff < 1) viewer.mapRotation = 0;
+  } else {
+    viewer.map.moveCamera({ center: cam.center, zoom: cam.zoom });
+  }
+  const actual = viewer.map.getZoom();
+  // フラクショナルズームが効かない環境向けに、残差を CSS スケールで補正
+  viewer.mapResidualScale = (typeof actual === 'number') ? Math.pow(2, cam.zoom - actual) : 1;
+  applyMapTransform();
+}
+
+function showMapPolyline(stroke) {
+  if (!viewer.map) return;
+  if (viewer.mapPolyline) viewer.mapPolyline.setMap(null);
+  viewer.mapPolyline = new google.maps.Polyline({
+    path: stroke.points,
+    strokeColor: COLOR_HIGHLIGHT,
+    strokeOpacity: 0.4,
+    strokeWeight: 4,
+    map: viewer.map,
+  });
+}
+
+/* ---- アニメーション制御 ---- */
+const sleep = (ms) => new Promise(r => setTimeout(r, ms / viewer.speed));
+
+// requestAnimationFrame はバックグラウンドタブ等で停止するため、タイマー駆動にしている
+// alive が false を返したら（一時停止や別のストロークへの移動で）途中でやめる
+function animate(duration, onFrame, alive = () => true) {
+  return new Promise(resolve => {
+    const start = performance.now();
+    const total = duration / viewer.speed;
+    const tick = () => {
+      if (!alive()) { resolve(); return; }
+      const t = Math.min(1, (performance.now() - start) / total);
+      onFrame(t);
+      if (t < 1) setTimeout(tick, 16); else resolve();
+    };
+    tick();
+  });
+}
+
+function fadeMap(to, duration) {
+  const layer = $('map-layer');
+  layer.style.transition = `opacity ${duration / viewer.speed}ms ease`;
+  layer.style.opacity = to;
+  return sleep(duration);
+}
+
+function setInfoCard(stroke, visible) {
+  if (stroke) {
+    $('info-date').textContent = formatDate(stroke.date);
+    $('info-steps').textContent = formatSteps(stroke.steps);
+    $('info-distance').textContent = formatKm(stroke.distance);
+  }
+  $('info-card').style.opacity = visible ? 1 : 0;
+}
+
+function updateCounter() {
+  const n = viewer.playOrder.length;
+  const i = viewer.currentIndex;
+  // 最後まで再生した後（i = n）は「n / n」と表示する
+  $('counter').textContent = `${i < 0 ? '-' : Math.min(i + 1, n)} / ${n}`;
+  Array.from($('progress').children).forEach((el, j) => {
+    el.classList.toggle('done', j < i);
+    el.classList.toggle('active', j === i);
+  });
+}
+
+function resetVisual() {
+  viewer.highlightIndex = -1;
+  const layer = $('map-layer');
+  layer.style.transition = 'none';
+  layer.style.opacity = 0;
+  viewer.mapEffectScale = 1;
+  applyMapTransform();
+  setInfoCard(null, false);
+  if (viewer.mapPolyline) { viewer.mapPolyline.setMap(null); viewer.mapPolyline = null; }
+  draw();
+}
+
+/** 1 ストローク分のシーケンス。run が変わったら途中で中断する */
+async function playStroke(i, run) {
+  const alive = () => run === viewer.run;
+  const stroke = strokeAt(i);
+  viewer.currentIndex = i;
+  updateCounter();
+
+  // 2. ハイライト（対象を赤に）。「一つずつ出現」では、少し縮んだ状態から浮かび上がる
+  //    （アプリと同じく、ハイライトの時間の前半で現れきる）
+  viewer.highlightIndex = stroke.index;
+  if (viewer.style === 'reveal') {
+    viewer.appear = 0;
+    await animate(TIMING.highlight, t => {
+      viewer.appear = easeOutCubic(Math.min(1, t / 0.6));
+      draw();
+    }, alive);
+  } else {
+    draw();
+    await sleep(TIMING.highlight);
+  }
+  if (!alive()) return;
+
+  // 3. 地図と記録情報を表示
+  //    アプリのスライドショーと同様に、地図はストロークにぴったり重なった
+  //    状態（整列済みカメラ）でフェードインし、その後カメラは動かさない。
+  const hasMap = !!viewer.map;
+  if (hasMap) {
+    const aligned = alignedCamera(stroke);
+    viewer.mapEffectScale = 0.98;
+    setCamera(aligned);
+    showMapPolyline(stroke);
+    await sleep(150);
+    if (!alive()) return;
+    await fadeMap(MAP_OPACITY, TIMING.mapFadeIn);
+    if (!alive()) return;
+    setInfoCard(stroke, true);
+    // アプリの整列演出（0.98 → 1.0 の微細なスケール）を再現。位置は変えない
+    await animate(TIMING.align, t => {
+      viewer.mapEffectScale = 0.98 + 0.02 * easeOutCubic(t);
+      applyMapTransform();
+    }, alive);
+    if (!alive()) return;
+    viewer.mapEffectScale = 1;
+    applyMapTransform();
+  } else {
+    setInfoCard(stroke, true);
+    await sleep(TIMING.mapFadeIn);
+    if (!alive()) return;
+  }
+
+  await sleep(TIMING.hold);
+  if (!alive()) return;
+
+  // 4. 次へ
+  setInfoCard(null, false);
+  if (hasMap) await fadeMap(0, TIMING.mapFadeOut); else await sleep(TIMING.mapFadeOut);
+  if (!alive()) return;
+  viewer.highlightIndex = -1;
+  draw();
+  if (viewer.mapPolyline) { viewer.mapPolyline.setMap(null); viewer.mapPolyline = null; }
+  await sleep(TIMING.gap);
+}
+
+async function playFrom(startIndex) {
+  const run = ++viewer.run;
+  const alive = () => run === viewer.run;
+  viewer.started = true;
+  viewer.playing = true;
+  updatePlayButton();
+
+  if (startIndex <= 0) {
+    // 1. 作品全体を表示した状態から開始（「一つずつ出現」は何も描かれていないキャンバスから）
+    viewer.currentIndex = -1;
+    resetVisual();
+    updateCounter();
+    await sleep(viewer.style === 'reveal' ? TIMING.revealIntro : TIMING.intro);
+    if (!alive()) return;
+    startIndex = 0;
+  } else {
+    // 「一つずつ出現」で、再生し直すストロークが現れる前の姿で一瞬描かれないようにする
+    viewer.appear = 0;
+    viewer.currentIndex = startIndex;
+    resetVisual();
+  }
+  for (let i = startIndex; i < viewer.playOrder.length; i++) {
+    await playStroke(i, run);
+    if (!alive()) return;
+  }
+  // 5. すべて再生し終えたら、作品全体を表示したまま止める（ループしない）。
+  //    位置を末尾の次にして、進行バーをすべて再生済みにする（「一つずつ出現」でも全体が出る）
+  viewer.currentIndex = viewer.playOrder.length;
+  viewer.playing = false;
+  updateCounter();
+  updatePlayButton();
+  draw();
+}
+
+/** 止めたところから（最後まで再生した後は先頭から）再生する */
+function resume() {
+  if (viewer.currentIndex >= viewer.playOrder.length) playFrom(0);
+  else playFrom(Math.max(0, viewer.currentIndex));
+}
+
+function pause() {
+  viewer.run++;
+  viewer.playing = false;
+  updatePlayButton();
+  // 停止時は現在のストロークをハイライトしたまま止める（「一つずつ出現」で現れる途中なら、
+  // 現れきった姿にする）
+  viewer.appear = 1;
+  draw();
+  const layer = $('map-layer');
+  layer.style.transition = 'none';
+}
+
+/* ---- 再生順・再生方法の設定シート ----
+ * アプリの設定シートと同じく、開いている間は再生を止め、選んだ内容はシートを閉じたときに
+ * 反映する（選ぶたびに最初から再生し直さないため） */
+const settingsSheet = { open: false, wasPlaying: false, order: 'recorded', style: 'highlight' };
+
+function updateSettingsOptions() {
+  document.querySelectorAll('#settings [data-order]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.order === settingsSheet.order)));
+  document.querySelectorAll('#settings [data-style]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.style === settingsSheet.style)));
+}
+
+function openSettings() {
+  if (settingsSheet.open || !viewer.playOrder.length) return;
+  settingsSheet.open = true;
+  settingsSheet.wasPlaying = viewer.playing;
+  if (viewer.playing) pause();
+  settingsSheet.order = viewer.order;
+  settingsSheet.style = viewer.style;
+  updateSettingsOptions();
+  document.body.classList.add('settings-open');
+}
+
+function closeSettings() {
+  if (!settingsSheet.open) return;
+  settingsSheet.open = false;
+  document.body.classList.remove('settings-open');
+  if (settingsSheet.order !== viewer.order || settingsSheet.style !== viewer.style) {
+    // 設定が変わったら、新しい設定で最初から再生する
+    applySettings(settingsSheet.order, settingsSheet.style);
+    playFrom(0);
+  } else if (settingsSheet.wasPlaying) {
+    // 変わっていなければ、止めたところから続ける
+    resume();
+  }
+}
+
+function updatePlayButton() {
+  $('icon-play').style.display = viewer.playing ? 'none' : '';
+  $('icon-pause').style.display = viewer.playing ? '' : 'none';
+}
+
+function bindControls() {
+  $('btn-play').addEventListener('click', () => {
+    if (viewer.playing) pause(); else resume();
+  });
+  $('btn-prev').addEventListener('click', () => {
+    playFrom(Math.max(0, viewer.currentIndex - 1));
+  });
+  $('btn-next').addEventListener('click', () => {
+    if (viewer.currentIndex + 1 >= viewer.playOrder.length) playFrom(0);
+    else playFrom(viewer.currentIndex + 1);
+  });
+  $('btn-speed').addEventListener('click', () => {
+    const idx = viewer.speedOptions.indexOf(viewer.speed);
+    viewer.speed = viewer.speedOptions[(idx + 1) % viewer.speedOptions.length];
+    $('btn-speed').textContent = `${viewer.speed} 倍速`;
+  });
+  $('btn-settings').addEventListener('click', openSettings);
+  $('settings-backdrop').addEventListener('click', closeSettings);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSettings(); });
+  document.querySelectorAll('#settings [data-order]').forEach(b => b.addEventListener('click', () => {
+    settingsSheet.order = b.dataset.order;
+    updateSettingsOptions();
+  }));
+  document.querySelectorAll('#settings [data-style]').forEach(b => b.addEventListener('click', () => {
+    settingsSheet.style = b.dataset.style;
+    updateSettingsOptions();
+  }));
+  let resizeTimer;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (!viewer.artwork) return;
+      layout();
+      const s = strokeAt(viewer.currentIndex);
+      if (s && viewer.map && $('map-layer').style.opacity !== '0') setCamera(alignedCamera(s));
+    }, 120);
+  });
+}
+
+/* ---- 起動 ---- */
+async function main() {
+  bindControls();
+  const doc = readSharedArtwork();
+  if (!doc) {
+    setStatus('作品が見つかりませんでした。<br>共有が解除されたか、リンクが正しくない可能性があります。', false);
+    return;
+  }
+  // 場所を公開していない作品は、地図を読み込まずに再生する
+  if (showsLocation(doc)) loadMapsApi(); else viewer.mapsFailed = true;
+  if (!doc.strokes || !doc.strokes.length || !doc.canvasWidth || !doc.canvasHeight) {
+    setStatus('この作品には再生できるストロークがありません。', false);
+    return;
+  }
+  loadArtwork(doc);
+  hideStatus();
+  layout();
+  // 地図 API の準備を少し待ってから再生開始（未設定・失敗時は地図なしで再生）
+  const waitStart = performance.now();
+  while (!viewer.map && !viewer.mapsFailed && performance.now() - waitStart < 4000) {
+    await new Promise(r => setTimeout(r, 100));
+  }
+  // 待っている間に再生ボタンなどで始めていたら、そのまま続ける。
+  // 設定シートを開いていたら、閉じたときに始める
+  if (viewer.started) return;
+  if (settingsSheet.open) settingsSheet.wasPlaying = true;
+  else playFrom(0);
+}
+main();
+</script>
+</body>
+</html>

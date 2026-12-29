@@ -1,11 +1,16 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:walk_tracker_app/auth_service.dart';
+import 'package:walk_tracker_app/home_shell.dart';
 import 'package:walk_tracker_app/login_screen.dart';
 import 'package:walk_tracker_app/onboarding_screen.dart';
+import 'package:walk_tracker_app/operation_log/operation_log.dart';
 import 'package:walk_tracker_app/route_service.dart';
+import 'package:walk_tracker_app/theme/app_theme.dart';
 import 'package:walk_tracker_app/walking_tracker_screen.dart';
 
 Future<void> main() async {
@@ -25,6 +30,17 @@ Future<void> main() async {
   // Firebase初期化
   await Firebase.initializeApp();
 
+  // 軌跡・下書きは Firestore の端末内キャッシュを手元のデータとして使う
+  // （TrajectoryStore）。既定の上限（100 MB）を超えると、しばらく使っていない
+  // ものからキャッシュが消され、オフラインで読めなくなるため、上限をなくす
+  FirebaseFirestore.instance.settings = const Settings(
+    persistenceEnabled: true,
+    cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
+  );
+
+  // 操作の記録に付けるアプリの版を読み込んでおく（待たない）
+  OperationLog.prepare();
+
   final showOnboarding = !(await hasShownOnboarding());
 
   runApp(MyApp(showOnboarding: showOnboarding));
@@ -39,9 +55,19 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'GPStroke',
-      theme: ThemeData(
-        appBarTheme: const AppBarTheme(centerTitle: true),
-      ),
+      // 色・文字・形はデザイン定義書に沿ったテーマから読む
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      // ライトとダークは端末の設定に従う（デザイン定義書の「ダークモード」）。
+      // 作品の色（キャンバス・軌跡・スライドショー）は、どちらでも変わらない
+      themeMode: ThemeMode.system,
+      // アプリの言語は日本語。Material の部品の文言（戻る・コピーなど）を日本語にし、
+      // Android で漢字が中国語の字形で表示されないようにする
+      locale: const Locale('ja'),
+      supportedLocales: const [Locale('ja')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      // 記録画面が他画面に覆われたかを検知し、不要な位置情報利用を止めるため
+      navigatorObservers: [appRouteObserver],
       home: _RootScreen(showOnboarding: showOnboarding),
     );
   }
@@ -96,7 +122,7 @@ class AuthGate extends StatelessWidget {
         }
 
         if (snapshot.hasData) {
-          return const WalkingTrackerScreen();
+          return const HomeShell();
         }
 
         return const LoginScreen();
