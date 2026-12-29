@@ -8,6 +8,7 @@ import 'package:walk_tracker_app/auth_service.dart';
 import 'package:walk_tracker_app/home_shell.dart';
 import 'package:walk_tracker_app/login_screen.dart';
 import 'package:walk_tracker_app/onboarding_screen.dart';
+import 'package:walk_tracker_app/operation_log/operation_log.dart';
 import 'package:walk_tracker_app/route_service.dart';
 import 'package:walk_tracker_app/theme/app_theme.dart';
 import 'package:walk_tracker_app/walking_tracker_screen.dart';
@@ -36,6 +37,9 @@ Future<void> main() async {
     persistenceEnabled: true,
     cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
   );
+
+  // 操作の記録に付けるアプリの版を読み込んでおく（待たない）
+  OperationLog.prepare();
 
   final showOnboarding = !(await hasShownOnboarding());
 

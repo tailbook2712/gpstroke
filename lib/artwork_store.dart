@@ -83,6 +83,13 @@ class ArtworkStore {
           String userId, String artworkId) =>
       _userDoc(userId).collection('artwork_guide_images').doc(artworkId);
 
+  /// 新しい作品の ID（`artwork_<ミリ秒>`）
+  ///
+  /// キャンバスを新しく始めたときに決め、下書きに保存しても引き継ぎ、作品として保存すると
+  /// この ID の作品になる（操作の記録も同じ ID でまとめる）
+  static String newArtworkId() =>
+      'artwork_${DateTime.now().millisecondsSinceEpoch}';
+
   /// 作品を新しい順に返す
   static Future<List<Artwork>> loadAll() async {
     final memory = await _loadMemory(_userId);

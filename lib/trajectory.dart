@@ -50,6 +50,8 @@ enum TrajectorySource {
 /// timeOffsets  string     各点の時刻（startedAt からのミリ秒を encodeIntDeltas で）
 /// createdAt    Timestamp  保存した日時（サーバー時刻）
 /// ```
+/// このほかに、どのように記録したかの項目（TrajectoryRecordInfo）を並べて保存する。
+/// アプリはその項目を読まない。
 class Trajectory {
   /// 軌跡の ID（以前の groupId をそのまま使う）
   ///

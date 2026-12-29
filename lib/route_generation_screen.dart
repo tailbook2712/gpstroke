@@ -4,6 +4,8 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:intl/intl.dart';
 import 'canvas_scale_widgets.dart';
 import 'database_helper.dart';
+import 'operation_log/creation_session_log.dart';
+import 'operation_log/operation_log.dart';
 import 'route_service.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_spacing.dart';
@@ -48,6 +50,14 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
   final Map<int, String> _savedRouteNames = {};
   bool _showSketch = false;
 
+  // 操作の記録（運用評価の分析に使う）。この画面で作ったルート提案の ID。
+  // ルートの結果の metadata に入れて記録の画面に運び、記録した軌跡と結びつける
+  final String _routeSuggestionId = OperationLog.newId();
+  // 保存した候補の、保存したルートの ID（index → 端末内のデータベースの ID）
+  final Map<int, int> _savedRouteIds = {};
+  // 「このルートで歩く」を選んだか（選ばずに閉じたことを記録するため）
+  bool _walkChosen = false;
+
   RouteCandidate? get _selectedCandidate =>
       _candidates.isEmpty ? null : _candidates[_selectedIndex];
   List<LatLng>? get _generatedRoute => _selectedCandidate?.route;
@@ -76,6 +86,23 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
     _generateRoute();
   }
 
+  @override
+  void dispose() {
+    // 操作の記録: 歩くルートを選ばずに閉じた
+    if (!_walkChosen) {
+      _logSuggestion(OperationEvent.routeSuggestionClosed,
+          {'savedCount': _savedRouteIds.length});
+    }
+    super.dispose();
+  }
+
+  /// 操作の記録（ルート提案の ID を付け、開いている制作の回の中に残す。
+  /// 回を開いていないときは残さない）。ルートの座標と名前は入れない
+  void _logSuggestion(String type, [Map<String, Object?> fields = const {}]) {
+    CreationSessionLog.current
+        ?.log(type, {...fields, 'routeSuggestionId': _routeSuggestionId});
+  }
+
   Future<void> _generateRoute() async {
     try {
       print('📍 スケッチからルート候補を生成中...');
@@ -83,6 +110,23 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
         designPath: widget.tracedPath,
       );
 
+      _logSuggestion(
+        candidates.isEmpty
+            ? OperationEvent.routeSuggestionFailed
+            : OperationEvent.routeSuggested,
+        candidates.isEmpty
+            ? {'reason': 'noRoute'}
+            : {
+                'candidateCount': candidates.length,
+                'candidateDistancesM': [for (final c in candidates) c.distance],
+                'candidateShapeScores': [
+                  for (final c in candidates) c.shapeScore
+                ],
+                'candidateRotationDegrees': [
+                  for (final c in candidates) c.rotationDegrees
+                ],
+              },
+      );
       if (!mounted) return;
       setState(() {
         _candidates = candidates;
@@ -95,6 +139,7 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
       _fitCameraToRoute();
     } catch (e) {
       print('❌ ルート生成エラー: $e');
+      _logSuggestion(OperationEvent.routeSuggestionFailed, {'reason': 'error'});
       if (!mounted) return;
       setState(() {
         _isLoading = false;
@@ -163,9 +208,13 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
   }
 
   Map<String, dynamic> _buildRouteMetadata() {
+    final savedRouteId = _savedRouteIds[_selectedIndex];
     return {
       'distance': RouteService.calculatePathDistance(_generatedRoute!),
       if (_savedRouteName != null) 'name': _savedRouteName,
+      // 記録する軌跡に付け、操作の記録（ルート提案・ルートの保存）と結びつける ID
+      'routeSuggestionId': _routeSuggestionId,
+      if (savedRouteId != null) 'savedRouteId': savedRouteId,
     };
   }
 
@@ -174,9 +223,16 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
     // ボタンはルートがあるときだけ押せる
     if (route == null) return;
 
+    final metadata = _buildRouteMetadata();
+    _walkChosen = true;
+    _logSuggestion(OperationEvent.routeWalkChosen, {
+      'candidateIndex': _selectedIndex,
+      'distanceM': metadata['distance'],
+      'savedRouteId': metadata['savedRouteId'],
+    });
     Navigator.pop(context, {
       'routePath': route,
-      'metadata': _buildRouteMetadata(),
+      'metadata': metadata,
     });
   }
 
@@ -216,13 +272,21 @@ class _RouteGenerationScreenState extends State<RouteGenerationScreen> {
 
     final routeName = name.trim().isEmpty ? '名称未設定のルート' : name.trim();
     try {
-      await _dbHelper.insertSavedRoute(
+      final distance = RouteService.calculatePathDistance(route);
+      final savedRouteId = await _dbHelper.insertSavedRoute(
         name: routeName,
-        distance: RouteService.calculatePathDistance(route),
+        distance: distance,
         points: route
             .map((p) => {'latitude': p.latitude, 'longitude': p.longitude})
             .toList(),
       );
+      // 操作の記録: ルートを保存した（保存したルートの ID と結びつける。名前は入れない）
+      _savedRouteIds[index] = savedRouteId;
+      _logSuggestion(OperationEvent.routeSaved, {
+        'candidateIndex': index,
+        'savedRouteId': savedRouteId,
+        'distanceM': distance,
+      });
       if (!mounted) return;
       setState(() {
         _savedRouteNames[index] = routeName;

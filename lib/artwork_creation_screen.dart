@@ -19,6 +19,8 @@ import 'canvas_scale_widgets.dart';
 import 'creation_tutorial_screen.dart';
 import 'draft_list_screen.dart';
 import 'draft_store.dart';
+import 'operation_log/creation_session_log.dart';
+import 'operation_log/operation_log.dart';
 import 'polyline_painter.dart';
 import 'route_generation_screen.dart';
 import 'route_service.dart';
@@ -62,7 +64,8 @@ class ArtworkCreationScreen extends StatefulWidget {
   _ArtworkCreationScreenState createState() => _ArtworkCreationScreenState();
 }
 
-class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
+class _ArtworkCreationScreenState extends State<ArtworkCreationScreen>
+    with WidgetsBindingObserver {
   List<TransformablePolyline> selectedTrajectories = [];
   TransformablePolyline? selectedItem;
   final GlobalKey _boundaryKey = GlobalKey();
@@ -136,9 +139,27 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   bool _isLocatingForSort = false; // 近い順のための現在地を取得中
   final ScrollController _trajectoryListScrollController = ScrollController();
 
+  // 操作の記録（運用評価で制作の過程を分析するために残す）。
+  // キャンバスを開いてから閉じるまでの制作の回（開いていないときは null）
+  CreationSessionLog? _creationLog;
+  // 作品 ID。キャンバスを新しく始めたときに決め、下書きに保存すると下書きに書き、
+  // 下書きを開くと引き継ぐ。作品として保存すると、この ID の作品になる
+  // （操作の記録は、この ID の作品の所に書き、制作の過程を作品ごとにまとめる）
+  String? _artworkId;
+  // 最後に保存した下書きの ID（_saveDraft が決める。制作の回の終わりの記録に入れる）
+  String? _lastSavedDraftId;
+  // 動かし始め・回し始めたときの値（指を離したときに、前と後を 1 回だけ記録する）
+  Offset? _moveStartPosition;
+  double? _rotationStartValue;
+  (Offset, double)? _guideImageMoveStart; // 下絵の位置と大きさ
+  double? _guideImageOpacityStart;
+  // 制作の途中でアプリを離れたことを記録したか（戻ったときの記録と組にする）
+  bool _loggedAppPaused = false;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadTrajectories();
 
     final fixedScale = widget.fixedScaleBarDistance;
@@ -146,6 +167,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       _scaleBarDistanceMeters = fixedScale;
       _scaleDecided = true;
       _showCoachMarkAfterLayout();
+      _startCreationSessionAfterLayout(startKind: 'new');
     }
     // 下書きに使われている軌跡を軌跡リストから外すため、スケールが固定の場合も読み込む
     _reloadDrafts();
@@ -178,8 +200,171 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _endCreationSession(CreationEndReason.disposed);
     _trajectoryListScrollController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 操作の記録: 制作の途中でアプリを離れた・戻った（キャンバスを開いているときだけ）
+    if (_creationLog == null) return;
+    if (state == AppLifecycleState.paused && !_loggedAppPaused) {
+      _loggedAppPaused = true;
+      _logCreation(OperationEvent.appPaused);
+    } else if (state == AppLifecycleState.resumed && _loggedAppPaused) {
+      _loggedAppPaused = false;
+      _logCreation(OperationEvent.appResumed);
+    }
+  }
+
+  // ─── 操作の記録（運用評価の分析に使う。位置はキャンバスの上の座標） ───
+
+  /// 操作の記録に入れる、キャンバスの上の軌跡 1 本
+  ///
+  /// x・y は軌跡の中心のキャンバスの上の座標（px）、rotation はラジアン
+  Map<String, Object?> _strokeLogFields(TransformablePolyline item) => {
+        'trajectoryId': item.groupId,
+        'x': item.position.dx,
+        'y': item.position.dy,
+        'rotation': item.rotation,
+        'scale': item.scale,
+        'placedAt': item.placedAt?.millisecondsSinceEpoch,
+      };
+
+  /// キャンバスの上の軌跡すべて（重なり順。0 がいちばん下）
+  List<Map<String, Object?>> _strokeSnapshot() =>
+      [for (final item in selectedTrajectories) _strokeLogFields(item)];
+
+  /// 制作の回の中の操作を記録する（キャンバスを開いていないときは記録しない）
+  void _logCreation(String type, [Map<String, Object?> fields = const {}]) {
+    _creationLog?.log(type, fields);
+  }
+
+  /// キャンバスが描かれてから、制作の回を始める（キャンバスの大きさを記録に入れるため）
+  ///
+  /// [startKind] は 'new'（新しく始めた）か 'draft'（下書きから再開した）。
+  /// [artworkId] は下書きに入っていた作品 ID（新しく始めたときと、この版より前に
+  /// 保存した下書きで ID が無いときは、ここで決める）
+  void _startCreationSessionAfterLayout({
+    required String startKind,
+    String? draftId,
+    String? artworkId,
+    bool hasGuideImage = false,
+  }) {
+    // 下書き・作品の保存に使うので、回を始める前（キャンバスが描かれる前）に決める
+    final id = artworkId ?? ArtworkStore.newArtworkId();
+    _artworkId = id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scaleDecided) return;
+      final canvasSize = _boundaryKey.currentContext?.size;
+      _creationLog = CreationSessionLog.start(id, {
+        'startKind': startKind,
+        'draftId': draftId,
+        'scaleBarDistanceM': _scaleBarDistanceMeters,
+        'canvasWidth': canvasSize?.width,
+        'canvasHeight': canvasSize?.height,
+        'strokeCount': selectedTrajectories.length,
+        'strokes': _strokeSnapshot(),
+        'hasGuideImage': hasGuideImage || _guideImage != null,
+        'availableTrajectoryCount':
+            _isTrajectoryListLoading ? null : _availableTrajectories().length,
+        'sortOrder': _sortOrder.name,
+      });
+    });
+  }
+
+  /// 制作の回を閉じ、終わりを記録する（回を開いていないときは何もしない）
+  ///
+  /// [strokes] は閉じる前のキャンバスの上の軌跡。下書きに保存するとキャンバスが
+  /// 空になるため、保存の前に取ったものを渡す（渡さなければ今のキャンバスから取る）
+  void _endCreationSession(
+    String reason, {
+    Map<String, Object?> fields = const {},
+    List<Map<String, Object?>>? strokes,
+  }) {
+    final log = _creationLog;
+    if (log == null) return;
+    _creationLog = null;
+    _loggedAppPaused = false;
+    final snapshot = strokes ?? _strokeSnapshot();
+    log.end(reason, {
+      ...fields,
+      'strokeCount': snapshot.length,
+      'strokes': snapshot,
+    });
+  }
+
+  /// 重なり順が変わったときに記録する（[fromIndex] は変わる前の位置。0 がいちばん下）。
+  /// [cause] は 'tapCanvas'・'tapLayerPanel'・'dragLayerPanel'。変わらなければ残さない
+  void _logLayerOrderChange(
+      TransformablePolyline item, int fromIndex, String cause) {
+    final toIndex = selectedTrajectories.indexOf(item);
+    if (toIndex < 0 || toIndex == fromIndex) return;
+    _logCreation(OperationEvent.layerOrderChanged, {
+      'trajectoryId': item.groupId,
+      'fromIndex': fromIndex,
+      'toIndex': toIndex,
+      'cause': cause,
+    });
+  }
+
+  /// 軌跡を動かし終えたときに記録する（動いていなければ残さない）
+  void _logStrokeMoved(TransformablePolyline item) {
+    final from = _moveStartPosition;
+    _moveStartPosition = null;
+    if (from == null || (item.position - from).distance < 0.5) return;
+    _logCreation(OperationEvent.strokeMoved, {
+      'trajectoryId': item.groupId,
+      'fromX': from.dx,
+      'fromY': from.dy,
+      'toX': item.position.dx,
+      'toY': item.position.dy,
+      'layerIndex': selectedTrajectories.indexOf(item),
+    });
+  }
+
+  /// 軌跡を回し終えたときに記録する（回っていなければ残さない）
+  void _logStrokeRotated(TransformablePolyline item) {
+    final from = _rotationStartValue;
+    _rotationStartValue = null;
+    if (from == null || item.rotation == from) return;
+    _logCreation(OperationEvent.strokeRotated, {
+      'trajectoryId': item.groupId,
+      'fromRotation': from,
+      'toRotation': item.rotation,
+      'layerIndex': selectedTrajectories.indexOf(item),
+    });
+  }
+
+  /// 下絵を動かし終えたときに記録する（位置も大きさも変わっていなければ残さない）
+  void _logGuideImageMoved() {
+    final start = _guideImageMoveStart;
+    _guideImageMoveStart = null;
+    if (start == null) return;
+    final (fromPosition, fromScale) = start;
+    if ((_guideImagePosition - fromPosition).distance < 0.5 &&
+        (_guideImageScale - fromScale).abs() < 0.001) {
+      return;
+    }
+    _logCreation(OperationEvent.guideImageMoved, {
+      'fromX': fromPosition.dx,
+      'fromY': fromPosition.dy,
+      'fromScale': fromScale,
+      'toX': _guideImagePosition.dx,
+      'toY': _guideImagePosition.dy,
+      'toScale': _guideImageScale,
+    });
+  }
+
+  /// 下絵の不透明度を変え終えたときに記録する（変わっていなければ残さない）
+  void _logGuideImageOpacityChanged() {
+    final from = _guideImageOpacityStart;
+    _guideImageOpacityStart = null;
+    if (from == null || from == _guideImageOpacity) return;
+    _logCreation(OperationEvent.guideImageOpacityChanged,
+        {'from': from, 'to': _guideImageOpacity});
   }
 
   /// 制作ホームに並べる下書きを読み込む
@@ -255,6 +440,13 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       );
       return;
     }
+    // 操作の記録: 消した下書きの作品の所に残す（この版より前に保存した下書きには
+    // 作品 ID が無いため、残さない）
+    final draftArtworkId = draft['artworkId'];
+    if (draftArtworkId is String) {
+      OperationLog.log(draftArtworkId, OperationEvent.draftDeleted,
+          {'draftId': draftId, 'from': 'home'});
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('下書きを削除しました')),
@@ -266,6 +458,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   ///
   /// [keepGuideImage] が true の場合は下絵を残す（同じ下絵でスケールだけ選び直すとき）
   void _returnToHome({bool keepGuideImage = false}) {
+    // 制作の回は、閉じ方が分かるところで先に閉じている（ここは念のため）
+    _endCreationSession(CreationEndReason.closed);
     setState(() {
       selectedTrajectories.clear();
       selectedItem = null;
@@ -450,10 +644,12 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       if (!mounted) return;
 
       if (image != null) {
+        final replaced = _guideImage != null;
         setState(() {
           _guideImage = File(image.path);
           _showGuideImagePanel = true;
         });
+        _logCreation(OperationEvent.guideImageSet, {'replaced': replaced});
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('下絵を設定しました')),
         );
@@ -471,6 +667,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     setState(() {
       _guideImageVisible = !_guideImageVisible;
     });
+    _logCreation(OperationEvent.guideImageVisibilityChanged,
+        {'visible': _guideImageVisible});
   }
 
   // 作品を保存する
@@ -532,7 +730,14 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         });
       }
 
-      final artworkId = 'artwork_${DateTime.now().millisecondsSinceEpoch}';
+      // 作品 ID は、キャンバスを始めたときに決めたもの（操作の記録を書く所と同じ ID）。
+      // 作品にした下書きが消せずに残り、そこからもう一度保存したときなど、
+      // 同じ ID の作品がすでにあれば、上書きしないよう新しく決める
+      // （記録はそのまま制作中の作品 ID の所に書き、artwork_saved に保存した ID を入れる）
+      final creationArtworkId = _artworkId ?? ArtworkStore.newArtworkId();
+      final artworkId = await ArtworkStore.get(creationArtworkId) == null
+          ? creationArtworkId
+          : ArtworkStore.newArtworkId();
 
       // キャンバスのサイズを取得
       final canvasSize = _boundaryKey.currentContext!.size!;
@@ -602,6 +807,19 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       );
       final guideImageError = await ArtworkStore.save(artwork, pngBytes,
           guideImageFile: guideImageFile);
+
+      // 操作の記録: 作品として保存し、制作の回を閉じる
+      _logCreation(OperationEvent.artworkSaved, {
+        // 保存した作品の ID（ふつうは記録を書いている作品の ID と同じ）
+        'artworkId': artworkId,
+        'fromDraftId': _currentDraftId,
+        'strokeCount': strokes.length,
+        'strokes': _strokeSnapshot(),
+        'hasGuideImage': guideImageFile != null,
+        'guideImageSaved':
+            guideImageFile == null ? null : guideImageError == null,
+      });
+      _endCreationSession(CreationEndReason.savedArtwork);
 
       // 作品に使った軌跡は、作品の strokes から使用済みと判定される
       temporarilyUsedGroupIds.clear();
@@ -704,6 +922,11 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   // 選択された軌跡を削除する
   void _removeSelectedTrajectory() {
     if (selectedItem != null) {
+      // 操作の記録: 外す直前の位置と回転
+      _logCreation(OperationEvent.strokeRemoved, {
+        ..._strokeLogFields(selectedItem!),
+        'layerIndex': selectedTrajectories.indexOf(selectedItem!),
+      });
       setState(() {
         selectedTrajectories.remove(selectedItem);
 
@@ -728,6 +951,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   // [draftId] を指定した場合はその下書きを上書きし、null の場合は新しい下書きを作る。
   // 下書きは Firestore に保存するため、アプリを再インストールしても復元できる
   Future<bool> _saveDraft({String? draftId}) async {
+    _lastSavedDraftId = null;
     try {
       final canvasSize = _boundaryKey.currentContext!.size!;
       // 軌跡は参照（軌跡の ID）で持ち、位置はキャンバス上の px で持つ
@@ -748,6 +972,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         'scaleBarDistance': _scaleBarDistanceMeters,
         'strokes': strokes,
         'updatedAt': Timestamp.now(),
+        // 作品にしたときの作品 ID（開き直して作り続けても、同じ作品の所に記録を書く）
+        if (_artworkId != null) 'artworkId': _artworkId,
       };
 
       // ガイド画像の表示状態を保存（画像そのものは DraftStore.save が保存する）
@@ -782,6 +1008,20 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         guideImage: _guideImage,
         keepStoredGuideImage: keepStoredGuideImage,
       );
+
+      // 操作の記録: 下書きに保存した（保存した後、キャンバスは空になる）
+      _lastSavedDraftId = savedDraft['draftId'] as String?;
+      final hasGuideImage = _guideImage != null || keepStoredGuideImage;
+      _logCreation(OperationEvent.draftSaved, {
+        'draftId': _lastSavedDraftId,
+        'overwrote': draftId != null,
+        'strokeCount': strokes.length,
+        'strokes': _strokeSnapshot(),
+        'hasGuideImage': hasGuideImage,
+        'guideImageSaved': _guideImage == null
+            ? null
+            : savedDraft['guideImageError'] == null,
+      });
 
       // 保存した下書きを手元の一覧にも反映する。下書きに使った軌跡は、この一覧の
       // 中身から「使用中」と判定する（_refreshDraftUsage）。使用済みの表には書き込まない
@@ -820,10 +1060,18 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
   /// メニューからの下書き保存: 保存できたら制作ホームに戻り、保存した下書きを一覧に出す
   Future<void> _saveDraftAndReturnToHome() async {
+    final strokes = _strokeSnapshot();
     final saved = await _saveDraft(draftId: _currentDraftId);
     if (!saved || !mounted) return;
+    _endCreationSession(CreationEndReason.savedDraft,
+        fields: {'trigger': 'menu', 'draftId': _lastSavedDraftId},
+        strokes: strokes);
     // スケールがあらかじめ決められている場合はホームを経由しない
-    if (widget.fixedScaleBarDistance == null) _returnToHome();
+    if (widget.fixedScaleBarDistance == null) {
+      _returnToHome();
+    } else {
+      _startCreationSessionAfterLayout(startKind: 'new');
+    }
   }
 
   // 途中保存した作品を読み込む
@@ -865,6 +1113,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
         .where((stroke) => !trajectoriesById.containsKey(stroke.trajectoryId))
         .length;
 
+    // 操作の記録: キャンバスを開いているときは、今の制作の回を閉じてから開く
+    _endCreationSession(CreationEndReason.openedOtherDraft,
+        fields: {'nextDraftId': draftData['draftId']});
+
     setState(() {
       _scaleBarDistanceMeters = draftScale;
       _scaleDecided = true;
@@ -902,6 +1154,14 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
     // 開いた下書きの軌跡はキャンバス上の配置として扱うので、求め直す
     _refreshDraftUsage();
+
+    final draftArtworkId = draftData['artworkId'];
+    _startCreationSessionAfterLayout(
+      startKind: 'draft',
+      draftId: _currentDraftId,
+      artworkId: draftArtworkId is String ? draftArtworkId : null,
+      hasGuideImage: draftData['hasGuideImage'] == true,
+    );
 
     if (missingCount > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -991,9 +1251,12 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       selectedItem = null;
       _showLayerPanel = false;
     });
+    _logCreation(OperationEvent.routeSketchStarted);
   }
 
   void _exitRouteSketchMode() {
+    _logCreation(OperationEvent.routeSketchCancelled,
+        {'sketchStrokeCount': _routeSketchStrokes.length});
     setState(() {
       _isRouteSketchMode = false;
       _routeSketchStrokes = [];
@@ -1053,11 +1316,19 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       return;
     }
 
+    // 操作の記録: スケッチを決めた（長さは実寸のメートル。位置は入れない）
+    _logCreation(OperationEvent.routeSketchSubmitted, {
+      'sketchLengthM': _routeSketchLengthMeters(),
+      'sketchStrokeCount': _routeSketchStrokes.length,
+    });
+
     setState(() => _isLocatingForRoute = true);
     Position current;
     try {
       current = await Geolocator.getCurrentPosition();
     } catch (e) {
+      _logCreation(
+          OperationEvent.routeSuggestionFailed, {'reason': 'location'});
       if (!mounted) return;
       setState(() => _isLocatingForRoute = false);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1108,8 +1379,27 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       return;
     }
 
-    if (!await _confirmLeaveForWalking()) return;
+    final metadata = routeResult['metadata'];
+    final routeSuggestionId =
+        metadata is Map ? metadata['routeSuggestionId'] : null;
+    final strokes = _strokeSnapshot();
+    final leaveChoice = await _confirmLeaveForWalking();
+    if (leaveChoice == null) {
+      // 操作の記録: 下書きを保存するかの確認でやめた（キャンバスに戻る）
+      _logCreation(OperationEvent.routeWalkCancelled,
+          {'routeSuggestionId': routeSuggestionId});
+      return;
+    }
     if (!mounted) return;
+
+    // 操作の記録: ルートを持って記録に移る（制作の回を閉じる）
+    _endCreationSession(CreationEndReason.walkRoute,
+        fields: {
+          'leaveChoice': leaveChoice,
+          'draftId': leaveChoice == 'save' ? _lastSavedDraftId : null,
+          'routeSuggestionId': routeSuggestionId,
+        },
+        strokes: strokes);
 
     // 記録のタブ（または呼び出し元の記録画面）に移り、ルート追従モードで歩けるようにする
     final onWalkRoute = widget.onWalkRoute;
@@ -1122,9 +1412,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
   /// 歩きに行く前に、制作中のキャンバスを下書き保存するか確認する
   ///
-  /// Returns: 歩行に進む場合 true
-  Future<bool> _confirmLeaveForWalking() async {
-    if (selectedTrajectories.isEmpty) return true;
+  /// Returns: 歩行に進む場合は選んだもの（'save'・'discard'。軌跡を置いていないときは
+  /// 'none'）、やめた場合は null
+  Future<String?> _confirmLeaveForWalking() async {
+    if (selectedTrajectories.isEmpty) return 'none';
 
     final choice = await showAdaptiveDialog<String>(
       context: context,
@@ -1156,7 +1447,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     if (choice == 'save') {
       await _saveDraft(draftId: _currentDraftId);
     }
-    return choice != null;
+    return choice;
   }
 
   /// スケッチモード中の下部操作パネル（軌跡リストの代わりに表示）
@@ -1384,6 +1675,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       _scaleDecided = true;
     });
     _showCoachMarkAfterLayout();
+    _startCreationSessionAfterLayout(startKind: 'new');
   }
 
   /// スケールバーをタップしたとき: 変更できないことと、選び直しの手段を示す
@@ -1416,7 +1708,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     if (rechoose != true || !mounted) return;
 
     // 同じ下絵のままスケールだけ選び直せるよう、下絵は残す
-    await _leaveCanvas(keepGuideImage: true);
+    await _leaveCanvas(keepGuideImage: true, trigger: 'rescale');
   }
 
   /// キャンバスでの「戻る」操作
@@ -1439,7 +1731,12 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
   ///
   /// 軌跡を配置済みなら、下書き保存するかを先に確認する。
   /// キャンセルされた場合や保存に失敗した場合は、キャンバスに留まる。
-  Future<void> _leaveCanvas({bool keepGuideImage = false}) async {
+  /// [trigger] は操作の記録に入れる、離れるきっかけ（'back'・'rescale'）
+  Future<void> _leaveCanvas(
+      {bool keepGuideImage = false, String trigger = 'back'}) async {
+    // 閉じる前のキャンバスの上の軌跡（下書きに保存すると空になるため先に取る）
+    final strokes = _strokeSnapshot();
+    var endReason = CreationEndReason.closedWithoutSaving;
     if (selectedTrajectories.isNotEmpty) {
       final choice = await showAdaptiveDialog<String>(
         context: context,
@@ -1475,8 +1772,18 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       if (choice == 'save') {
         final saved = await _saveDraft(draftId: _currentDraftId);
         if (!saved || !mounted) return;
+        endReason = CreationEndReason.savedDraft;
       }
     }
+
+    _endCreationSession(endReason,
+        fields: {
+          'trigger': trigger,
+          'draftId': endReason == CreationEndReason.savedDraft
+              ? _lastSavedDraftId
+              : null,
+        },
+        strokes: strokes);
 
     if (widget.fixedScaleBarDistance != null) {
       // スケールがあらかじめ決められている場合は制作ホームがないので、画面を閉じる
@@ -1541,11 +1848,14 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                   max: 1.0,
                   divisions: 9,
                   label: '${(_guideImageOpacity * 100).toInt()}%',
+                  onChangeStart: (_) =>
+                      _guideImageOpacityStart = _guideImageOpacity,
                   onChanged: (value) {
                     setState(() {
                       _guideImageOpacity = value;
                     });
                   },
+                  onChangeEnd: (_) => _logGuideImageOpacityChanged(),
                 ),
               ),
               const SizedBox(height: AppSpacing.sm),
@@ -1569,6 +1879,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                       setState(() {
                         _guideImageLocked = value;
                       });
+                      _logCreation(OperationEvent.guideImageLockedChanged,
+                          {'locked': value});
                     },
                   ),
                 ],
@@ -1617,6 +1929,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                       padding: EdgeInsets.zero,
                       itemCount: selectedTrajectories.length,
                       onReorder: (oldIndex, newIndex) {
+                        // 一覧は上がいちばん上の軌跡（配列とは逆の順）
+                        final fromIndex =
+                            selectedTrajectories.length - 1 - oldIndex;
+                        final moved = selectedTrajectories[fromIndex];
                         setState(() {
                           final displayList =
                               selectedTrajectories.reversed.toList();
@@ -1625,6 +1941,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                           displayList.insert(newIndex, item);
                           selectedTrajectories = displayList.reversed.toList();
                         });
+                        _logLayerOrderChange(
+                            moved, fromIndex, 'dragLayerPanel');
                       },
                       itemBuilder: (context, panelIndex) {
                         final arrayIndex =
@@ -1655,11 +1973,13 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
+        final fromIndex = selectedTrajectories.indexOf(traj);
         setState(() {
           selectedItem = traj;
           selectedTrajectories.remove(traj);
           selectedTrajectories.add(traj);
         });
+        _logLayerOrderChange(traj, fromIndex, 'tapLayerPanel');
       },
       child: Container(
         color: isSelected
@@ -1837,6 +2157,18 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
 
                         final fit =
                             _fitOf(_extentMetersOf(positions, groupId));
+                        // 操作の記録: 軌跡を置いた（listIndex は軌跡リストの何番目か）
+                        _logCreation(OperationEvent.strokePlaced, {
+                          ..._strokeLogFields(selectedTrajectories.last),
+                          'layerIndex': selectedTrajectories.length - 1,
+                          'listIndex': trajectoryData['listIndex'],
+                          'sortOrder': _sortOrder.name,
+                          'recordedAt': positions.isEmpty
+                              ? null
+                              : positions.first.timestamp
+                                  .millisecondsSinceEpoch,
+                          'fit': fit.name,
+                        });
                         if (fit != TrajectoryFit.usable) {
                           ScaffoldMessenger.of(context)
                             ..hideCurrentSnackBar()
@@ -1873,6 +2205,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                         : (details) {
                                             _guideImageLastScale =
                                                 _guideImageScale;
+                                            _guideImageMoveStart = (
+                                              _guideImagePosition,
+                                              _guideImageScale
+                                            );
                                           },
                                     onScaleUpdate: _guideImageLocked
                                         ? null
@@ -1892,6 +2228,9 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                               }
                                             });
                                           },
+                                    onScaleEnd: _guideImageLocked
+                                        ? null
+                                        : (_) => _logGuideImageMoved(),
                                     child: ClipRect(
                                       child: Transform.translate(
                                         offset: _guideImagePosition,
@@ -1922,15 +2261,20 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                   child: GestureDetector(
                                     behavior: HitTestBehavior.opaque,
                                     onTap: () {
+                                      final fromIndex =
+                                          selectedTrajectories.indexOf(item);
                                       setState(() {
                                         selectedItem = item;
                                         selectedTrajectories.remove(item);
                                         selectedTrajectories.add(item);
                                       });
+                                      _logLayerOrderChange(
+                                          item, fromIndex, 'tapCanvas');
                                     },
                                     onScaleStart: (details) {
                                       // 選択された軌跡のみ回転操作を受け入れる
                                       if (isSelected) {
+                                        _moveStartPosition = item.position;
                                         setState(() {
                                           item.lastRotation = item.rotation;
                                           item.lastScale = item.scale;
@@ -1963,6 +2307,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                           item.lastRotation = item.rotation;
                                           item.lastScale = item.scale;
                                         });
+                                        _logStrokeMoved(item);
                                       }
                                     },
                                     child: Stack(
@@ -2081,6 +2426,8 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                                     );
                                                     item.lastRotation =
                                                         item.rotation;
+                                                    _rotationStartValue =
+                                                        item.rotation;
                                                     setState(() {
                                                       _isRotationHandleDragging =
                                                           true;
@@ -2166,6 +2513,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                                                       item.lastRotation =
                                                           item.rotation;
                                                     });
+                                                    _logStrokeRotated(item);
                                                   },
                                                   child: SizedBox.square(
                                                     dimension: handleHitSize,
@@ -2445,7 +2793,10 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
       _sortOrigin = position;
       _distanceFromSortOriginCache.clear();
     }
+    final previousOrder = _sortOrder;
     setState(() => _sortOrder = order);
+    _logCreation(OperationEvent.trajectoryListSorted,
+        {'order': order.name, 'from': previousOrder.name});
     // 並べ替えた一覧は、先頭から見せる
     if (_trajectoryListScrollController.hasClients) {
       _trajectoryListScrollController.jumpTo(0);
@@ -2610,6 +2961,7 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                     'positions': positions,
                     'groupId': groupId,
                     'feedbackSide': boxSide,
+                    'listIndex': index,
                   },
                   dragAnchorStrategy: (draggable, context, position) =>
                       _dragFeedbackAnchor(boxSide),
@@ -2631,8 +2983,27 @@ class _ArtworkCreationScreenState extends State<ArtworkCreationScreen> {
                   ),
                   childWhenDragging: Opacity(opacity: 0.5, child: tile),
                   // タップで、どこで記録した軌跡かを地図で見せる
-                  onTap: () => _showTrajectoryMapDialog(
-                      context, positions, date, groupId),
+                  onTap: () {
+                    _logCreation(OperationEvent.trajectoryMapViewed, {
+                      'trajectoryId': groupId,
+                      'listIndex': index,
+                      'sortOrder': _sortOrder.name,
+                    });
+                    _showTrajectoryMapDialog(
+                        context, positions, date, groupId);
+                  },
+                  // 操作の記録: 引き始めた・置かずに離した（置いたときは stroke_placed）
+                  onDragStarted: () =>
+                      _logCreation(OperationEvent.strokeDragStarted, {
+                    'trajectoryId': groupId,
+                    'listIndex': index,
+                    'sortOrder': _sortOrder.name,
+                  }),
+                  onDragCanceled: () =>
+                      _logCreation(OperationEvent.strokeDragCancelled, {
+                    'trajectoryId': groupId,
+                    'listIndex': index,
+                  }),
                   child: tile,
                 ),
               );

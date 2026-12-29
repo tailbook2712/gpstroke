@@ -9,10 +9,14 @@ Future<
       ScrollController scroll,
       List<int> dropped,
       List<int> tapped,
+      List<int> started,
+      List<int> canceled,
     })> _pumpList(WidgetTester tester) async {
   final scroll = ScrollController();
   final dropped = <int>[];
   final tapped = <int>[];
+  final started = <int>[];
+  final canceled = <int>[];
   await tester.pumpWidget(MaterialApp(
     home: Scaffold(
       body: Column(
@@ -34,6 +38,8 @@ Future<
                 data: index,
                 feedback: Text('feedback $index'),
                 onTap: () => tapped.add(index),
+                onDragStarted: () => started.add(index),
+                onDragCanceled: () => canceled.add(index),
                 child: SizedBox(
                   width: 80,
                   child: Center(child: Text('tile $index')),
@@ -46,7 +52,13 @@ Future<
     ),
   ));
   addTearDown(scroll.dispose);
-  return (scroll: scroll, dropped: dropped, tapped: tapped);
+  return (
+    scroll: scroll,
+    dropped: dropped,
+    tapped: tapped,
+    started: started,
+    canceled: canceled,
+  );
 }
 
 /// iPhone（スクロールが跳ね返る）と Android の両方で確かめる
@@ -136,4 +148,32 @@ void main() {
 
     expect(haptics, ['HapticFeedbackType.selectionClick']);
   }, variant: _platforms);
+
+  testWidgets('引き始めたときと、置く先の無いところで離したときに知らせる', (tester) async {
+    final list = await _pumpList(tester);
+
+    // 置く先に置いたときは、引き始めだけを知らせる
+    var gesture =
+        await tester.startGesture(tester.getCenter(find.text('tile 1')));
+    await gesture.moveBy(const Offset(0, -40));
+    await tester.pump();
+    await gesture.moveTo(tester.getCenter(find.byKey(const Key('target'))));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+    expect(list.started, [1]);
+    expect(list.canceled, isEmpty);
+
+    // 一覧の上（置く先の無いところ）に戻して離す
+    gesture = await tester.startGesture(tester.getCenter(find.text('tile 2')));
+    await gesture.moveBy(const Offset(0, -40));
+    await tester.pump();
+    await gesture.moveBy(const Offset(0, 40));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(list.started, [1, 2]);
+    expect(list.canceled, [2]);
+    expect(list.dropped, [1]);
+  });
 }
