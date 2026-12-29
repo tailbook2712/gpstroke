@@ -13,12 +13,14 @@ import 'draft_store.dart';
 import 'legacy_data_cleanup.dart';
 import 'saved_route_list_screen.dart';
 import 'trajectory.dart';
+import 'trajectory_record_info.dart';
 import 'trajectory_store.dart';
 import 'package:pedometer/pedometer.dart';
 
 import 'theme/app_colors.dart';
 import 'theme/app_spacing.dart';
 import 'utils/display_format.dart';
+import 'utils/recording_buffer.dart';
 import 'utils/runtime_permissions.dart';
 import 'utils/step_estimation.dart';
 import 'utils/trajectory_filter.dart';
@@ -72,6 +74,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     with RouteAware, WidgetsBindingObserver {
   // SharedPreferences キー（バックグラウンド強制終了時の記録バックアップ用）
   static const String _positionsBufferKey = 'walking_positions_buffer';
+  // 記録中の軌跡の記録のしかた（モード・なぞるルート）の一時保存
+  static const String _recordingSessionKey = 'walking_recording_session';
 
   // 記録モード（デフォルト: フリーモード）
   RecordingMode _recordingMode = RecordingMode.freeMode;
@@ -82,8 +86,10 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   // ignore: unused_field
   Map<String, dynamic>? _routeMetadata; // ルート情報（距離など）
 
-  // 記録中の軌跡。高速移動（乗り物）を挟んだ場合は区間ごとに分割される
-  List<List<Position>> _segments = [];
+  // 記録中の軌跡（1 回の記録を 1 本の軌跡として保存する）
+  List<Position> _points = [];
+  // 記録中の軌跡の記録のしかた。記録を始めたときに決め、途中でルートを設定し直しても変えない
+  TrajectoryRecordInfo? _recordInfo;
   bool _isRecording = false;
   bool _isStoppingRecording = false;
   double _totalDistance = 0.0; // km単位
@@ -100,10 +106,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   int _lastNotificationStepCount = 0; // 最後にロック画面通知を更新した時の歩数
   double _lastNotificationDistance = 0.0; // 最後にロック画面通知を更新した時の距離(km)
 
-  // 記録する点の選別（精度・速度上限・ノイズ）。記録中のみ生成される
+  // 記録する点の選別（精度・ノイズ。速さでは捨てない）。記録中のみ生成される
   TrajectoryPointFilter? _pointFilter;
-  // 高速移動を検知して記録を一時停止中か
-  bool _isSpeedSuspended = false;
 
   // 地図上の現在地表示（記録画面が最前面のときのみ有効にする）
   bool _isMapLocationEnabled = false;
@@ -403,20 +407,28 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
 
     // 前回の未保存バッファをクリアしてから開始
     await _clearPositionsBuffer();
+    // 記録のしかたも一時保存しておき、記録の途中でアプリが終了しても、
+    // 復元した軌跡に同じモードとなぞったルートの ID を付ける
+    final recordInfo = TrajectoryRecordInfo.recording(
+      followsRoute: _recordingMode == RecordingMode.routeFollowMode &&
+          (_suggestedRoutePath?.isNotEmpty ?? false),
+      routeMetadata: _routeMetadata,
+    );
+    await _saveRecordingSession(recordInfo);
 
     if (!mounted) return;
     setState(() {
       _isRecording = true;
-      _isSpeedSuspended = false;
       _totalDistance = 0.0;
       _stepCount = 0;
       _initialStepCount = null;
       _stepsEstimated = !canCountSteps;
       _lastNotificationStepCount = 0;
       _lastNotificationDistance = 0.0;
-      _segments = [];
+      _points = [];
       _recordingStartedAt = DateTime.now();
     });
+    _recordInfo = recordInfo;
     _pointFilter = TrajectoryPointFilter();
     // 経過時間の表示は、画面が見えている間だけ毎秒更新する
     _elapsedTimer?.cancel();
@@ -539,29 +551,31 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
       // 先に GPS・歩数計・常駐通知を止める（保存処理の間も測位し続けないように）
       await _stopLocationAndSensors();
 
-      // 歩数計で数えた歩数（推定しているときは保存のときに区間ごとに推定する）
+      // 歩数計で数えた歩数（推定しているときは保存のときに推定する）
       final int? measuredSteps = _stepsEstimated ? null : _stepCount;
-      var segments = _segments;
+      var points = _points;
+      final recordInfo = _recordInfo ?? await _loadRecordingSession();
 
       if (mounted) {
         setState(() {
           _isRecording = false;
-          _isSpeedSuspended = false;
           _initialStepCount = null;
         });
       }
 
       // メモリ上の記録が空の場合、SharedPreferencesから復元を試みる
       // （バックグラウンドでアプリが一時停止された際の対策）
-      if (segments.isEmpty) {
-        segments = await _loadSegmentsFromBuffer();
-        debugPrint('SharedPreferencesから${segments.length}区間の位置情報を復元しました');
+      if (points.isEmpty) {
+        points = await _loadPointsFromBuffer();
+        debugPrint('SharedPreferencesから${points.length}点の位置情報を復元しました');
       }
 
-      await _saveSegments(segments, measuredSteps: measuredSteps);
+      await _saveRecording(points,
+          measuredSteps: measuredSteps, recordInfo: recordInfo);
 
+      _recordInfo = null;
       if (mounted) {
-        setState(() => _segments = []);
+        setState(() => _points = []);
       }
       await _clearPositionsBuffer(); // バッファをクリア
     } finally {
@@ -569,48 +583,30 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     }
   }
 
-  /// 区間ごとに軌跡を保存する。2 点未満の区間は軌跡にならないため保存しない。
+  /// 1 回の記録を 1 本の軌跡として保存する。2 点未満は軌跡にならないため保存しない。
   ///
-  /// 歩数計で数えた歩数（[measuredSteps]）は区間ごとに分からないため、距離の比で按分する。
   /// [measuredSteps] が null のとき（歩数計を使えなかった・歩数が残っていない）は、
-  /// 区間ごとに距離と身長から推定し、推定の印を付けて保存する
-  Future<void> _saveSegments(List<List<Position>> segments,
-      {int? measuredSteps}) async {
-    final valid = segments.where((s) => s.length >= 2).toList();
-    if (valid.isEmpty) return;
+  /// 距離と身長から推定し、推定の印を付けて保存する。
+  /// [recordInfo]（モード・なぞったルート）は軌跡と並べて保存する
+  Future<void> _saveRecording(List<Position> points,
+      {int? measuredSteps, TrajectoryRecordInfo? recordInfo}) async {
+    if (points.length < 2) return;
 
-    final distances = valid.map(_segmentDistanceKm).toList();
-    final steps = stepsPerSegment(
-      distances,
-      measuredSteps: measuredSteps,
-      heightCm: await loadUserHeightCm(),
-    );
-
-    for (var i = 0; i < valid.length; i++) {
-      final segment = valid[i];
-      // 軌跡の ID は座標から作る（同じ区間を保存し直しても同じ ID になり、重複しない）
-      await TrajectoryStore.add(Trajectory(
-        id: generateGroupId(segment),
+    final distanceKm = trajectoryLengthKm(points);
+    final steps = measuredSteps ??
+        estimateSteps(distanceKm * 1000, await loadUserHeightCm());
+    // 軌跡の ID は座標から作る（同じ記録を保存し直しても同じ ID になり、重複しない）
+    await TrajectoryStore.add(
+      Trajectory(
+        id: generateGroupId(points),
         source: TrajectorySource.gps,
-        points: segment,
-        distanceKm: distances[i],
-        steps: steps[i],
+        points: points,
+        distanceKm: distanceKm,
+        steps: steps,
         stepsEstimated: measuredSteps == null,
-      ));
-    }
-  }
-
-  double _segmentDistanceKm(List<Position> segment) {
-    double meters = 0.0;
-    for (int i = 1; i < segment.length; i++) {
-      meters += Geolocator.distanceBetween(
-        segment[i - 1].latitude,
-        segment[i - 1].longitude,
-        segment[i].latitude,
-        segment[i].longitude,
-      );
-    }
-    return meters / 1000.0;
+      ),
+      recordInfo: recordInfo,
+    );
   }
 
   // ── ロック画面通知の更新 ────────────────────────────────────
@@ -619,9 +615,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     final ok = await FlutterBackground.initialize(
       androidConfig: FlutterBackgroundAndroidConfig(
         notificationTitle: '🚶 GPStroke 記録中',
-        notificationText: _isSpeedSuspended
-            ? '高速移動中のため記録を一時停止しています'
-            : '$_stepsLabel: $_stepCount 歩  |  距離: ${_totalDistance.toStringAsFixed(2)} km',
+        notificationText:
+            '$_stepsLabel: $_stepCount 歩  |  距離: ${_totalDistance.toStringAsFixed(2)} km',
         notificationImportance: AndroidNotificationImportance.normal,
       ),
     );
@@ -631,7 +626,7 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   }
 
   /// 記録中の歩数・距離をロック画面通知（Android: フォアグラウンドサービス通知）に反映する。
-  /// 距離更新（100m移動ごと）・歩数更新（50歩ごと）・高速移動による一時停止の切り替え時に呼ばれる。
+  /// 距離更新（100m移動ごと）・歩数更新（50歩ごと）のときに呼ばれる。
   /// iOS はシステムが背面位置情報更新を管理するため常駐通知の概念がなく、対象外。
   void _updateLockScreenNotification() {
     if (_isRecording && Platform.isAndroid) {
@@ -644,51 +639,31 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     final filter = _pointFilter;
     if (!mounted || !_isRecording || filter == null) return;
 
-    final recorded = filter.add(newPosition);
-    final suspended = filter.isSuspendedForSpeed;
-    final suspendedChanged = suspended != _isSpeedSuspended;
-
-    if (recorded.isEmpty) {
-      if (suspendedChanged) {
-        setState(() => _isSpeedSuspended = suspended);
-        _updateLockScreenNotification();
-      }
-      return;
-    }
+    final point = filter.add(newPosition);
+    if (point == null) return;
 
     setState(() {
-      _isSpeedSuspended = suspended;
-      for (final point in recorded) {
-        if (point.startsNewSegment || _segments.isEmpty) {
-          _segments.add([point.position]);
-        } else {
-          _segments.last.add(point.position);
-        }
-        // 移動距離をkm単位で累積
-        _totalDistance += point.distanceMeters / 1000.0;
-      }
+      _points.add(point.position);
+      // 移動距離をkm単位で累積
+      _totalDistance += point.distanceMeters / 1000.0;
       if (_stepsEstimated) {
         _stepCount = estimateSteps(_totalDistance * 1000, _userHeightCm);
       }
     });
 
     // バックグラウンド強制終了に備えて SharedPreferences にもバックアップ
-    for (final point in recorded) {
-      _appendPositionToBuffer(point.position,
-          segmentStart: point.startsNewSegment);
-    }
+    _appendPositionToBuffer(point.position);
 
     // 通知の更新は 100m ごと（毎回更新するとサービスの再設定が頻発する）
-    if (suspendedChanged ||
-        _totalDistance - _lastNotificationDistance >=
-            _distanceNotificationIntervalKm) {
+    if (_totalDistance - _lastNotificationDistance >=
+        _distanceNotificationIntervalKm) {
       _lastNotificationDistance = _totalDistance;
       _updateLockScreenNotification();
     }
 
     // 記録画面が表示されている間は現在地を地図の中央に固定
     if (_isScreenVisible) {
-      final last = recorded.last.position;
+      final last = point.position;
       _mapController?.animateCamera(
         CameraUpdate.newLatLng(LatLng(last.latitude, last.longitude)),
       );
@@ -701,13 +676,8 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   /// バックグラウンド中にアプリが強制終了された場合の記録復元に使用。
   /// 全件の書き込みを毎回行うと記録が長くなるほど重くなるため、
   /// 一定件数ごと＋アプリがバックグラウンドに移る時にまとめて書き込む。
-  void _appendPositionToBuffer(Position position, {required bool segmentStart}) {
-    _bufferCache.add(jsonEncode({
-      'latitude': position.latitude,
-      'longitude': position.longitude,
-      'timestamp': position.timestamp.toIso8601String(),
-      if (segmentStart) 'segmentStart': true,
-    }));
+  void _appendPositionToBuffer(Position position) {
+    _bufferCache.add(encodeBufferedPosition(position));
     _unflushedBufferCount++;
     if (_unflushedBufferCount >= _bufferFlushInterval) {
       _flushPositionsBuffer();
@@ -726,49 +696,53 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     }
   }
 
-  /// SharedPreferences バッファをクリア
+  /// SharedPreferences バッファと、一時保存した記録のしかたをクリア
   Future<void> _clearPositionsBuffer() async {
     _bufferCache.clear();
     _unflushedBufferCount = 0;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_positionsBufferKey);
+      await prefs.remove(_recordingSessionKey);
     } catch (e) {
       print('位置情報バッファのクリアに失敗: $e');
     }
   }
 
-  /// SharedPreferences バッファから区間ごとの位置情報を復元
-  Future<List<List<Position>>> _loadSegmentsFromBuffer() async {
+  /// SharedPreferences バッファから位置情報を復元（1 回の記録を 1 本の軌跡にする）
+  Future<List<Position>> _loadPointsFromBuffer() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final buffer = prefs.getStringList(_positionsBufferKey) ?? [];
-      final segments = <List<Position>>[];
-      for (final raw in buffer) {
-        final pos = jsonDecode(raw) as Map<String, dynamic>;
-        final position = Position(
-          latitude: (pos['latitude'] as num).toDouble(),
-          longitude: (pos['longitude'] as num).toDouble(),
-          timestamp:
-              DateTime.tryParse(pos['timestamp'] as String) ?? DateTime.now(),
-          accuracy: 0.0,
-          altitude: 0.0,
-          altitudeAccuracy: 0.0,
-          heading: 0.0,
-          headingAccuracy: 0.0,
-          speed: 0.0,
-          speedAccuracy: 0.0,
-        );
-        if (segments.isEmpty || pos['segmentStart'] == true) {
-          segments.add([position]);
-        } else {
-          segments.last.add(position);
-        }
-      }
-      return segments;
+      return decodeBufferedPositions(
+          prefs.getStringList(_positionsBufferKey) ?? []);
     } catch (e) {
       print('位置情報バッファの読み込みに失敗: $e');
       return [];
+    }
+  }
+
+  /// 記録のしかたを SharedPreferences に一時保存する
+  Future<void> _saveRecordingSession(TrajectoryRecordInfo recordInfo) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          _recordingSessionKey, jsonEncode(recordInfo.toMap()));
+    } catch (e) {
+      debugPrint('記録のしかたの一時保存に失敗: $e');
+    }
+  }
+
+  /// 一時保存した記録のしかた。無い（以前の版で記録を始めた）・読めないときは null
+  Future<TrajectoryRecordInfo?> _loadRecordingSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_recordingSessionKey);
+      if (raw == null) return null;
+      return TrajectoryRecordInfo.fromMap(
+          jsonDecode(raw) as Map<String, dynamic>);
+    } catch (e) {
+      debugPrint('記録のしかたの読み込みに失敗: $e');
+      return null;
     }
   }
 
@@ -805,10 +779,10 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
     );
 
     if (shouldRecover == true) {
-      final segments = await _loadSegmentsFromBuffer();
+      final points = await _loadPointsFromBuffer();
       // バックグラウンドで終了したときは歩数が残っていないため、距離と身長から推定する
-      await _saveSegments(segments);
-      debugPrint('未保存の記録を復元・保存しました: ${segments.length}区間');
+      await _saveRecording(points, recordInfo: await _loadRecordingSession());
+      debugPrint('未保存の記録を復元・保存しました: ${points.length}点');
     }
 
     await _clearPositionsBuffer();
@@ -910,14 +884,13 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   Set<Polyline> _buildPolylines() {
     Set<Polyline> polylines = {};
 
-    // 現在記録中の軌跡（青色）。高速移動で分割された区間は別の線として描く
-    for (var i = 0; i < _segments.length; i++) {
+    // 現在記録中の軌跡（青色）
+    if (_points.isNotEmpty) {
       polylines.add(
         Polyline(
-          polylineId: PolylineId("current_route_$i"),
-          points: _segments[i]
-              .map((pos) => LatLng(pos.latitude, pos.longitude))
-              .toList(),
+          polylineId: const PolylineId("current_route"),
+          points:
+              _points.map((pos) => LatLng(pos.latitude, pos.longitude)).toList(),
           color: context.appColors.strokeNormal,
           width: 5,
         ),
@@ -960,7 +933,6 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final appColors = context.appColors;
     return Scaffold(
       appBar: AppBar(
         title: const Text('軌跡の記録'),
@@ -1040,36 +1012,6 @@ class _WalkingTrackerScreenState extends State<WalkingTrackerScreen>
             myLocationEnabled: _isMapLocationEnabled,
             myLocationButtonEnabled: _isMapLocationEnabled,
           ),
-          // 高速移動（自動車等）を検知して記録を一時停止している旨の表示
-          if (_isRecording && _isSpeedSuspended)
-            Positioned(
-              top: AppSpacing.md,
-              left: AppSpacing.lg,
-              right: AppSpacing.lg,
-              child: Material(
-                color: appColors.warningContainer,
-                borderRadius: BorderRadius.circular(AppRadius.medium),
-                elevation: 3,
-                child: Padding(
-                  padding: const EdgeInsets.all(AppSpacing.md),
-                  child: Row(
-                    children: [
-                      Icon(Icons.directions_car_rounded,
-                          color: appColors.onWarningContainer),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: Text(
-                          '高速移動を検知したため、記録を一時停止しています。\n'
-                          '歩き始めてしばらくすると、自動で再開します。',
-                          style: textTheme.bodyMedium?.copyWith(
-                              color: appColors.onWarningContainer),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
           // 記録中の距離・歩数・経過時間、モードの切り替え、記録ボタン（画面の下）
           Positioned(
             bottom: _mapLogoClearance,

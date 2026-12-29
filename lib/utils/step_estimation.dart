@@ -28,29 +28,3 @@ int estimateSteps(double distanceMeters, double heightCm) {
   if (stride <= 0 || distanceMeters <= 0) return 0;
   return (distanceMeters / stride).floor();
 }
-
-/// 区間ごとの歩数を決める
-///
-/// - [measuredSteps] があるとき（歩数計で数えた）: 区間ごとには分からないため、距離の比で
-///   按分する（合計は [measuredSteps] と一致させる）
-/// - [measuredSteps] が null のとき: 区間ごとに距離と身長から推定する
-List<int> stepsPerSegment(
-  List<double> distancesKm, {
-  int? measuredSteps,
-  required double heightCm,
-}) {
-  if (measuredSteps == null) {
-    return [for (final km in distancesKm) estimateSteps(km * 1000, heightCm)];
-  }
-  final totalKm = distancesKm.fold<double>(0, (a, b) => a + b);
-  final result = <int>[];
-  var assigned = 0;
-  for (var i = 0; i < distancesKm.length; i++) {
-    final steps = i == distancesKm.length - 1
-        ? measuredSteps - assigned
-        : (totalKm > 0 ? (measuredSteps * distancesKm[i] / totalKm).round() : 0);
-    assigned += steps;
-    result.add(steps);
-  }
-  return result;
-}

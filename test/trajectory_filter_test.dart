@@ -22,76 +22,58 @@ Position _fix(double meters, int sec,
 }
 
 void main() {
-  test('徒歩の速度ならすべて記録され、距離が累積される', () {
+  test('記録した点の距離が累積される', () {
     final f = TrajectoryPointFilter();
     final out = [
-      for (var i = 0; i < 5; i++) ...f.add(_fix(i * 10.0, i * 7, speed: 1.4)),
+      for (var i = 0; i < 5; i++) f.add(_fix(i * 10.0, i * 7, speed: 1.4)),
     ];
-    expect(out.length, 5);
-    expect(out.first.startsNewSegment, isTrue);
-    expect(out.skip(1).every((p) => !p.startsNewSegment), isTrue);
-    final total = out.fold<double>(0, (s, p) => s + p.distanceMeters);
+    expect(out.every((p) => p != null), isTrue);
+    expect(out.first!.distanceMeters, 0);
+    final total = out.fold<double>(0, (s, p) => s + p!.distanceMeters);
     expect(total, closeTo(40, 0.5));
   });
 
   test('精度の悪い測位は捨てる', () {
     final f = TrajectoryPointFilter();
-    expect(f.add(_fix(0, 0, accuracy: 120)), isEmpty);
-    expect(f.add(_fix(0, 1, accuracy: 5)).length, 1);
+    expect(f.add(_fix(0, 0, accuracy: 120)), isNull);
+    expect(f.add(_fix(0, 1, accuracy: 5)), isNotNull);
   });
 
-  test('ドップラー速度が上限を超えた点は記録しない', () {
+  test('速い移動を含んでも捨てずに、1 本の軌跡として続けて記録する', () {
+    // 歩く → 車で 3 km（ドップラー速度 54 km/h）→ 渋滞 → 降りて歩く
+    final fixes = [
+      _fix(0, 0, speed: 1.4),
+      _fix(10, 7, speed: 1.4),
+      for (var i = 1; i <= 10; i++) _fix(10 + i * 300.0, 7 + i * 20, speed: 15),
+      _fix(3020, 230, speed: 2),
+      _fix(3030, 260, speed: 1.4),
+    ];
     final f = TrajectoryPointFilter();
-    expect(f.add(_fix(0, 0, speed: 1.4)).length, 1);
-    expect(f.add(_fix(100, 5, speed: 15)), isEmpty); // 54 km/h
-    expect(f.isSuspendedForSpeed, isTrue);
+    final out = [for (final fix in fixes) f.add(fix)];
+    expect(out.every((p) => p != null), isTrue);
+    // 2 点目からは、直前の点からの距離で繋がる（区間に分けない）
+    expect(out.skip(1).every((p) => p!.distanceMeters > 0), isTrue);
+    // 一直線に進んだので、距離の合計は始点から終点までの距離に等しい
+    final total = out.fold<double>(0, (s, p) => s + p!.distanceMeters);
+    final straight = Geolocator.distanceBetween(fixes.first.latitude,
+        fixes.first.longitude, fixes.last.latitude, fixes.last.longitude);
+    expect(total, closeTo(straight, 0.5));
+    expect(straight, greaterThan(3000));
   });
 
-  test('ドップラー速度が無い場合は距離÷時間で判定する', () {
+  test('ドップラー速度が無く、距離÷時間で速い移動も記録する', () {
     final f = TrajectoryPointFilter();
-    expect(f.add(_fix(0, 0)).length, 1);
+    expect(f.add(_fix(0, 0)), isNotNull);
     // 10 秒で 200m = 72 km/h
-    expect(f.add(_fix(200, 10)), isEmpty);
-    expect(f.isSuspendedForSpeed, isTrue);
+    final p = f.add(_fix(200, 10));
+    expect(p, isNotNull);
+    expect(p!.distanceMeters, closeTo(200, 0.5));
   });
 
-  test('車移動の後は一定時間低速が続くまで保留し、再開時は区間を分ける', () {
-    final f = TrajectoryPointFilter();
-    f.add(_fix(0, 0, speed: 1.4));
-    f.add(_fix(10, 7, speed: 1.4));
-    // 車で 3km 移動
-    for (var i = 1; i <= 10; i++) {
-      expect(f.add(_fix(10 + i * 300.0, 7 + i * 20, speed: 15)), isEmpty);
-    }
-    // 渋滞で一時的に低速 → まだ保留
-    expect(f.add(_fix(3020, 230, speed: 2)), isEmpty);
-    // 再び高速 → 保留分は破棄
-    expect(f.add(_fix(3400, 250, speed: 15)), isEmpty);
-    // 降車して歩く
-    expect(f.add(_fix(3410, 260, speed: 1.4)), isEmpty);
-    expect(f.add(_fix(3420, 290, speed: 1.4)), isEmpty);
-    final resumed = f.add(_fix(3430, 320, speed: 1.4));
-    expect(f.isSuspendedForSpeed, isFalse);
-    expect(resumed.length, 3);
-    expect(resumed.first.startsNewSegment, isTrue);
-    expect(resumed.first.position.timestamp, _t0.add(const Duration(seconds: 260)));
-    expect(resumed[1].startsNewSegment, isFalse);
-    expect(resumed[1].distanceMeters, closeTo(10, 0.5));
-  });
-
-  test('単発の速度スパイク後、近くで再開した場合は同じ区間として繋ぐ', () {
-    final f = TrajectoryPointFilter();
-    f.add(_fix(0, 0, speed: 1.4));
-    expect(f.add(_fix(10, 7, speed: 12)), isEmpty); // 誤測位
-    f.add(_fix(20, 14, speed: 1.4));
-    final resumed = f.add(_fix(30, 75, speed: 1.4));
-    expect(resumed.length, 2);
-    expect(resumed.every((p) => !p.startsNewSegment), isTrue);
-  });
-
-  test('ノイズ程度の移動は捨てる', () {
+  test('ノイズ程度の移動は捨て、次の点は最後に記録した点からの距離にする', () {
     final f = TrajectoryPointFilter();
     f.add(_fix(0, 0, speed: 0.5));
-    expect(f.add(_fix(1, 5, speed: 0.5)), isEmpty);
+    expect(f.add(_fix(1, 5, speed: 0.5)), isNull);
+    expect(f.add(_fix(5, 10, speed: 0.5))!.distanceMeters, closeTo(5, 0.1));
   });
 }

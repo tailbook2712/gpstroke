@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_service.dart';
 import 'database_helper.dart';
 import 'trajectory.dart';
+import 'trajectory_record_info.dart';
 
 /// 軌跡の保存・読み込み
 ///
@@ -70,8 +71,11 @@ class TrajectoryStore {
 
   /// 軌跡を保存する。同じ ID の軌跡が既にあれば何もしない（軌跡は書き換えない）
   ///
+  /// [recordInfo]（どのように記録したか）は、軌跡の項目と並べて保存する
+  /// （アプリでは読まない。運用評価の分析に使う）。
   /// 保存した場合は true
-  static Future<bool> add(Trajectory trajectory) async {
+  static Future<bool> add(Trajectory trajectory,
+      {TrajectoryRecordInfo? recordInfo}) async {
     final userId = _userId;
     final memory = await _loadMemory(userId);
     if (memory.containsKey(trajectory.id)) {
@@ -80,6 +84,7 @@ class TrajectoryStore {
     }
 
     final write = _collection(userId).doc(trajectory.id).set({
+      ...?recordInfo?.toMap(),
       ...trajectory.toFirestore(),
       'createdAt': FieldValue.serverTimestamp(),
     });

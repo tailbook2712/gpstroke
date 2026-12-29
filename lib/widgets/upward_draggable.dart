@@ -20,6 +20,8 @@ class UpwardDraggable<T extends Object> extends StatelessWidget {
     this.childWhenDragging,
     this.dragAnchorStrategy = childDragAnchorStrategy,
     this.onTap,
+    this.onDragStarted,
+    this.onDragCanceled,
   });
 
   /// 置いた先（DragTarget）に渡すもの
@@ -40,6 +42,12 @@ class UpwardDraggable<T extends Object> extends StatelessWidget {
   /// タップしたとき
   final VoidCallback? onTap;
 
+  /// 引き始めたとき（振動させた後に呼ぶ）
+  final VoidCallback? onDragStarted;
+
+  /// 置く先（DragTarget）の無いところで離したとき
+  final VoidCallback? onDragCanceled;
+
   @override
   Widget build(BuildContext context) {
     return Draggable<T>(
@@ -48,7 +56,13 @@ class UpwardDraggable<T extends Object> extends StatelessWidget {
       dragAnchorStrategy: dragAnchorStrategy,
       feedback: feedback,
       childWhenDragging: childWhenDragging,
-      onDragStarted: HapticFeedback.selectionClick,
+      onDragStarted: () {
+        HapticFeedback.selectionClick();
+        onDragStarted?.call();
+      },
+      onDraggableCanceled: onDragCanceled == null
+          ? null
+          : (velocity, offset) => onDragCanceled!(),
       child: GestureDetector(onTap: onTap, child: child),
     );
   }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import 'draft_store.dart';
+import 'operation_log/operation_log.dart';
 import 'theme/app_spacing.dart';
 import 'utils/canvas_scale.dart';
 import 'widgets/adaptive_dialog_action.dart';
@@ -77,6 +78,13 @@ class DraftListScreen extends StatelessWidget {
                   String message = '下書きを削除しました';
                   try {
                     await DraftStore.delete(draft['draftId'] as String);
+                    // 操作の記録: 消した下書きの作品の所に残す（この版より前に保存した
+                    // 下書きには作品 ID が無いため、残さない）
+                    final artworkId = draft['artworkId'];
+                    if (artworkId is String) {
+                      OperationLog.log(artworkId, OperationEvent.draftDeleted,
+                          {'draftId': draft['draftId'], 'from': 'draftList'});
+                    }
                   } catch (e) {
                     message = '下書きを削除できませんでした。もう一度お試しください。';
                   }

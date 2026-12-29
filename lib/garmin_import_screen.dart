@@ -12,6 +12,7 @@ import 'healthkit_service.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_spacing.dart';
 import 'trajectory.dart';
+import 'trajectory_record_info.dart';
 import 'trajectory_store.dart';
 import 'utils/display_format.dart';
 import 'utils/step_estimation.dart';
@@ -716,6 +717,10 @@ class _GarminImportScreenState extends State<GarminImportScreen>
       // ヘルスケアから同期したワークアウト（それ以外はファイルから読み込んだもの）
       final healthKitGroupIds =
           _syncedWorkouts.map((w) => w.activity.generateGroupId()).toSet();
+      // Garmin のサーバーから同期したアクティビティ（source は garmin のまま、
+      // 取り込み方を別の項目で残す）
+      final garminApiGroupIds =
+          _garminActivities.map((a) => a.generateGroupId()).toSet();
 
       for (final activity in activitiesToSave) {
         // 2 点未満の記録は軌跡にならないため保存しない
@@ -723,16 +728,23 @@ class _GarminImportScreenState extends State<GarminImportScreen>
 
         final groupId = activity.generateGroupId();
         // 同じ ID の軌跡が既にあれば保存しない（インポート済み）
-        final saved = await TrajectoryStore.add(Trajectory(
-          id: groupId,
-          source: healthKitGroupIds.contains(groupId)
-              ? TrajectorySource.healthkit
-              : TrajectorySource.garmin,
-          points: activity.positions,
-          distanceKm: activity.distance,
-          steps: activity.steps,
-          stepsEstimated: activity.isStepsEstimated,
-        ));
+        final saved = await TrajectoryStore.add(
+          Trajectory(
+            id: groupId,
+            source: healthKitGroupIds.contains(groupId)
+                ? TrajectorySource.healthkit
+                : TrajectorySource.garmin,
+            points: activity.positions,
+            distanceKm: activity.distance,
+            steps: activity.steps,
+            stepsEstimated: activity.isStepsEstimated,
+          ),
+          recordInfo: TrajectoryRecordInfo.imported(
+            groupId,
+            healthKitIds: healthKitGroupIds,
+            garminApiIds: garminApiGroupIds,
+          ),
+        );
         // この画面に残るため、保存した（または保存済みだった）ものは「インポート済み」と出す
         _savedGroupIds.add(groupId);
         if (!saved) continue;

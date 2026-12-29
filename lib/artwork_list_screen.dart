@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'artwork.dart';
 import 'artwork_detail_screen.dart';
 import 'artwork_store.dart';
+import 'operation_log/operation_log.dart';
 import 'theme/app_colors.dart';
 import 'theme/app_spacing.dart';
 import 'utils/display_format.dart';
@@ -76,6 +77,8 @@ class _ArtworkListScreenState extends State<ArtworkListScreen> {
       // （古いままだと、共有ページが消えずに残ることがある）
       final latest = await ArtworkStore.get(artwork.id) ?? artwork;
       await ArtworkStore.delete(latest);
+      // 操作の記録（消すと Firestore に作品が残らないため。その作品の所に残す）
+      OperationLog.log(artwork.id, OperationEvent.artworkDeleted);
 
       if (!mounted) return;
       setState(() {

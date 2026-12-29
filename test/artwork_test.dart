@@ -89,6 +89,15 @@ void main() {
       );
 
   group('Artwork の保存形式', () {
+    test('新しい作品の ID は artwork_<ミリ秒> の形', () {
+      final before = DateTime.now().millisecondsSinceEpoch;
+      final id = ArtworkStore.newArtworkId();
+      final after = DateTime.now().millisecondsSinceEpoch;
+      final match = RegExp(r'^artwork_(\d+)$').firstMatch(id);
+      expect(match, isNotNull);
+      expect(int.parse(match!.group(1)!), inInclusiveRange(before, after));
+    });
+
     test('保存して読み直すと同じ内容になる', () {
       final restored =
           Artwork.fromFirestore('artwork_1795749749920', artwork(shareId: 'abc').toFirestore());
